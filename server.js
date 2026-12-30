@@ -22,7 +22,7 @@ const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : pat
 try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch (e) {}
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const FILE_DIR = path.join(DATA_DIR, 'files');   // 上传后作为游戏入口的文件
-const BLOB_DIR = path.join(DATA_DIR, 'blob');    // 代码工作台上传的文件，短 ID 直链 /blob/<8hex>.<ext>
+const BLOB_DIR = path.join(DATA_DIR, 'blob');    // 代码工作台上传的文件，统一对外 /game/<id>.<ext>
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
@@ -2789,8 +2789,8 @@ async function handleApi(req, res, pathname) {
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     return sendJSON(res, 200, {
       ok: true,
-      url: proto + '://' + host + '/p/' + saved.name,
-      path: '/p/' + saved.name,
+      url: proto + '://' + host + '/game/' + saved.name,
+      path: '/game/' + saved.name,
       name: saved.original,
       size: buf.length
     });
@@ -2988,8 +2988,8 @@ async function handleApi(req, res, pathname) {
       id: saved.id,
       ext: saved.ext,
       name: saved.original,
-      path: '/blob/' + saved.name,
-      url: proto + '://' + host + '/blob/' + saved.name
+      path: '/game/' + saved.name,
+      url: proto + '://' + host + '/game/' + saved.name
     });
   }
 
@@ -5026,6 +5026,29 @@ const server = http.createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('405 Method Not Allowed');
+  }
+
+  /* 上传文件统一地址 /game/<id>.<后缀>：先在 blob/files 目录找真实文件；
+     若 <id> 是带站内代码的游戏且后缀为 html，则直接进入游戏运行页。
+     都不命中时不拦截，继续走后面的 /game/<id>.html -> /g/<id> 旧跳转。 */
+  const gameAsset = pathname.match(/^\/game\/([A-Za-z0-9_-]{4,64}\.[A-Za-z0-9]{1,8})$/);
+  if (gameAsset) {
+    const assetFileName = path.basename(gameAsset[1]);
+    if (/^[a-f0-9]{8,32}\.[a-z0-9]{1,8}$/i.test(assetFileName)) {
+      for (const assetDir of [BLOB_DIR, FILE_DIR]) {
+        const assetPath = path.join(assetDir, assetFileName);
+        try {
+          if (fs.statSync(assetPath).isFile()) return serveFile(res, assetPath);
+        } catch (e) {}
+      }
+    }
+    const assetStem = assetFileName.replace(/\.[^.]+$/, '');
+    const assetExt = (assetFileName.split('.').pop() || '').toLowerCase();
+    if (assetExt === 'html' || assetExt === 'htm') {
+      const fixedAssetId = resolveGameId(assetStem);
+      const codeGame = db.games.find((x) => String(x.id) === String(fixedAssetId));
+      if (codeGame && codeGame.code) return serveGameDoc(req, res, assetStem);
+    }
   }
 
   const gdoc = pathname.match(/^\/g\/([A-Za-z0-9_-]+)$/);

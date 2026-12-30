@@ -1,7 +1,7 @@
 {
-  "version": "2.11.5",
+  "version": "2.11.6",
   "package": "gamehub-package.json",
-  "sha256": "9e1ddd21a851d929c2c3161bd522d410eb8ddb228b0cc42dda0bc272e171af8c",
-  "notes": "",
-  "publishedAt": "2026-12-30T11:54:21Z"
+  "sha256": "af12d6a13592023007903f482fbbae529b1639ad16bcf0cba6a99a58bebe70d5",
+  "notes": "上传文件统一输出 /game/<id>.<后缀> 地址，兼容旧 /blob、/p 链接",
+  "publishedAt": "2026-12-30T12:49:18Z"
 }
