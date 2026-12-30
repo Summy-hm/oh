@@ -2306,10 +2306,14 @@ async function handleApi(req, res, pathname) {
         return sendJSON(res, 400, { ok: false, needRegCode: true, message: '这个账号还没有服务授权码（= 邮箱 SMTP 授权码），先设置一个才能用邮箱收码登录' });
       }
     } else if (purpose === 'bind') {
-      asPass = String((viewer && viewer.regCode) || '').trim();
+      // 优先用绑定弹窗本次填写的 SMTP 授权码（regCodeIn）；账号已存的仅作兜底。
+      asPass = regCodeIn || String((viewer && viewer.regCode) || '').trim();
     }
     if (purpose === 'regcode' && !asPass) {
       return sendJSON(res, 400, { ok: false, message: '先填服务授权码（= 这个邮箱的 SMTP 授权码），用它登录邮件服务器发信，登不上就不发' });
+    }
+    if (purpose === 'bind' && !asPass && !smtpConfig().ready) {
+      return sendJSON(res, 400, { ok: false, message: '先填服务授权码（= 这个邮箱的 SMTP 授权码）；或让站长在「账号与安全 → 邮箱服务」配置统一发信邮箱' });
     }
     const code = String(crypto.randomInt(100000, 1000000));
     EMAIL_CODES.set(email, { code, exp: now() + 300e3, purpose: purpose === 'bind' ? 'bind' : purpose, tries: 0, userId: viewer ? viewer.id : (regUser ? regUser.id : ''), sentAt: now(), smtpPass: asPass || '', smtpOk: true });
@@ -2428,6 +2432,14 @@ async function handleApi(req, res, pathname) {
     if (rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '验证码不对' }); }
     EMAIL_CODES.delete(email);
     viewer.email = email;
+    // 发码时已用该授权码登录 SMTP（rec.smtpPass），绑定后存为账号服务授权码；
+    // dev 回退（未真实发信）时 smtpPass 为空，不覆盖已有授权码。
+    if (rec.smtpPass) {
+      viewer.regCode = rec.smtpPass;
+      viewer.regCodeAt = nowISO();
+      viewer.regCodeVerifiedAt = nowISO();
+      viewer.regCodeSmtp = true;
+    }
     saveDB();
     return sendJSON(res, 200, { ok: true, email });
   }
