@@ -1,0 +1,36 @@
+GameHub release build info
+============================
+shellVersion: 2.11.4
+androidVersionCode: 5
+hotUpdateChannelVersion: 2.11.8
+manifestGeneratedAt: 2026-12-30T14:33:32Z
+sourceSnapshotCommit: 88fbeaa91dd7bdebd24de0ee15a4ae6d7e74cb74
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.11.4.apk
+    bytes: 21837817
+    sha256: 44e4824ad6e4dc58847ae924125f311bde68a11cd459993f57693b20467f53a1
+  - kind: exe
+    file: Gamehub_v2.11.4.exe
+    bytes: 88166912
+    sha256: 20c00c52b303761d8259b815af1ffe3a32926877ab9beee5004d8089951d0de6
+
+toolchain:
+  exeNode: v22.24.0 (官方 win-x64)
+  exePackaging: Node SEA + postject + resedit (build-exe.sh)
+  apkNode: v18.20.4 (nodejs-mobile)
+  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2, arm64-v8a
+
+signing:
+  exe: unsigned (Authenticode; SignPath OSS 申请中)
+  apk: debug-signed (release keystore 不入库)
+
+provenanceNote: |
+  该二进制构建于壳源码公开与 CI 自动构建建立之前，无法逐字节绑定到
+  某个 git commit；上方哈希仅用于证明下载文件完整且与发布时一致。
+  后续版本将由 CI 从对应 tag 构建，并保留公开构建日志与产物来源。
+
+notes: |
+  APK/EXE 为 2.11.4 壳安装包；运行时业务代码可经热更通道更新到 2.11.8。
