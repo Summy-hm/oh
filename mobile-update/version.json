@@ -1,7 +1,7 @@
 {
-  "version": "2.11.7",
+  "version": "2.11.8",
   "package": "gamehub-package.json",
-  "sha256": "28b295abdf549ace1cd87ed247cc2e2c5da70ba0ad022cfed00e26069e36773d",
-  "notes": "上传地址改为根相对 /gamehub/<id>，不再带 127.0.0.1/端口；预览与旧地址迁移同步",
-  "publishedAt": "2026-12-30T13:01:56Z"
+  "sha256": "8e628bedd5cd34a55be8752256486c69d3d2022d2ad205045e56d761f35a26f3",
+  "notes": "按 ID 查本机文件：命中直接返回，未命中直接 404，不跳域名/不回退远程",
+  "publishedAt": "2026-12-30T13:30:31Z"
 }

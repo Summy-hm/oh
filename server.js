@@ -5080,6 +5080,16 @@ const server = http.createServer((req, res) => {
       const codeGame = db.games.find((x) => String(x.id) === String(fixedAssetId));
       if (codeGame && codeGame.code) return serveGameDoc(req, res, assetStem);
     }
+    // 形如上传文件 ID（<hex>.<ext>）：服务器查无此文件/代码时直接 404，
+    // 不跳域名、不做作品详情页重定向、不回退任何远程地址。
+    if (/^[a-f0-9]{8,32}\.[a-z0-9]{1,8}$/i.test(assetFileName)) {
+      res.writeHead(404, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      return res.end('404 Not Found');
+    }
   }
 
   const gdoc = pathname.match(/^\/g\/([A-Za-z0-9_-]+)$/);
