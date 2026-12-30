@@ -834,7 +834,10 @@
   }
 
   function openPreview(url) {
-    if (!/^https?:\/\//i.test(String(url || ''))) return toast('先填写网址，或上传一个文件', 'err');
+    const siteRefRe = /^\/(?:gamehub|game|blob|p|play|g|uploads)\//i;
+    if (!/^https?:\/\//i.test(String(url || '')) && !siteRefRe.test(String(url || ''))) {
+      return toast('先填写网址，或上传一个文件', 'err');
+    }
     const mask = ensurePreviewMask();
     const frame = mask.querySelector('#pvFrame');
     delete mask.dataset.doc;
@@ -4158,7 +4161,7 @@
       const lab = row.querySelector('[data-role="label"]');
       if (!lab.value.trim()) lab.value = String(label || '在线试玩').slice(0, 20);
       const tip = row.querySelector('[data-file-name]');
-      if (tip) tip.textContent = '已上传到 /game/ 入口';
+      if (tip) tip.textContent = '已上传：站内文件地址';
     }
 
     function pickEntry(results) {

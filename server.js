@@ -4978,12 +4978,20 @@ loadDB();
 (function migrateAssetUrls() {
   const fileRe = /^\/(?:game|blob|p)\/([a-f0-9]{8,32}\.[a-z0-9]{1,8})$/i;
   let changed = 0;
+  const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|::1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/i;
   const normalize = (raw) => {
     const s = String(raw || '');
     if (!s) return null;
     let pathname = s;
     if (/^https?:\/\//i.test(s)) {
-      try { pathname = new URL(s).pathname; } catch (e) { return null; }
+      let u;
+      try { u = new URL(s); } catch (e) { return null; }
+      // 只归一化指向本机 / 局域网 / 本站帽子云域名的旧地址，外部游戏网址原样保留
+      const knownHost = LOCAL_HOST_RE.test(u.hostname)
+        || /(^|\.)maozi\.io$/i.test(u.hostname)
+        || (process.env.PUBLIC_HOST && u.hostname === String(process.env.PUBLIC_HOST).toLowerCase());
+      if (!knownHost) return null;
+      pathname = u.pathname;
     }
     const m = pathname.match(fileRe);
     if (!m) return null;
