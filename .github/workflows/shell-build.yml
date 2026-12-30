@@ -1,0 +1,205 @@
+name: Build GameHub shells
+
+# 壳工程不随业务热更频繁变动，因此只在手动触发或打 shell-v* tag 时构建。
+#   手动：Actions -> Build GameHub shells -> Run workflow，填壳版本（默认 2.11.4）
+#   发布：git tag shell-v2.11.4 && git push origin shell-v2.11.4
+# tag 构建会额外创建 GitHub Release 并附带 APK/EXE/SHA256SUMS/BUILD-INFO。
+#
+# SignPath 代码签名在申请通过后接入，见 docs/SIGNPATH.md；当前产物为未签名/debug 签名。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "壳版本号（用于产物文件名与 PE 版本）"
+        required: false
+        default: "2.11.4"
+  push:
+    tags:
+      - "shell-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      release: ${{ steps.ver.outputs.release }}
+    steps:
+      - name: Resolve version
+        id: ver
+        run: |
+          set -euo pipefail
+          V="${{ github.event.inputs.version || '' }}"
+          REL="false"
+          if [ -z "$V" ] && [[ "$GITHUB_REF" == refs/tags/shell-v* ]]; then
+            V="${GITHUB_REF#refs/tags/shell-v}"
+            REL="true"
+          fi
+          [ -z "$V" ] && V="2.11.4"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "release=$REL" >> "$GITHUB_OUTPUT"
+          echo "壳版本: $V ; 是否发布 Release: $REL"
+
+  build-exe:
+    needs: resolve
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: 系统依赖
+        run: sudo apt-get update && sudo apt-get install -y unzip file
+
+      - name: Python 图标依赖
+        run: pip install pillow
+
+      - name: 从仓库根同步最新业务代码到 EXE payload
+        run: |
+          set -euo pipefail
+          cd shell/GameHubExe
+          mkdir -p payload/public
+          cp ../../server.js ../../package.json payload/
+          cp ../../public/index.html ../../public/play.html ../../public/qr.js payload/public/
+
+      - name: 构建 Windows EXE
+        env:
+          GAMEHUB_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd shell/GameHubExe
+          bash build-exe.sh
+
+      - name: 规范化产物名
+        run: |
+          set -euo pipefail
+          V="${{ needs.resolve.outputs.version }}"
+          mkdir -p out
+          cp "shell/GameHubExe/dist/Gamehub_v${V}.exe" "out/Gamehub_v${V}.exe"
+          sha256sum "out/Gamehub_v${V}.exe" > "out/Gamehub_v${V}.exe.sha256"
+
+      # SignPath 接入位置（申请通过后取消注释并配置 vars/secrets，见 docs/SIGNPATH.md）：
+      # 1) 先 upload-artifact 未签名 EXE；
+      # 2) 用 signpath/github-action-submit-signing-request 签名并下载到 signed/；
+      # 3) 用 signed/ 内文件替换 out/ 后再计算 SHA256 并上传最终 artifact。
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamehub-exe
+          path: out/*
+          if-no-files-found: error
+
+  build-apk:
+    needs: resolve
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "11"
+
+      - name: 安装 Android SDK / NDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 platform/build-tools/NDK
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-33" "build-tools;33.0.2" \
+                     "ndk;25.2.9519653"
+
+      - name: 下载 nodejs-mobile 运行时
+        run: |
+          set -euo pipefail
+          cd shell/GameHubApk
+          bash fetch-node.sh
+
+      - name: 从仓库根同步最新业务代码到 APK 内置 assets
+        run: |
+          set -euo pipefail
+          cd shell/GameHubApk/app/src/main/assets/nodejs-project
+          mkdir -p public
+          cp ../../../../../../../server.js ../../../../../../../package.json ./
+          cp ../../../../../../../public/index.html \
+             ../../../../../../../public/play.html \
+             ../../../../../../../public/qr.js public/
+
+      - name: 编译 JNI 桥与 Debug APK
+        run: |
+          set -euo pipefail
+          cd shell/GameHubApk
+          bash build-native.sh
+          bash build-apk.sh
+
+      - name: 规范化产物名
+        run: |
+          set -euo pipefail
+          V="${{ needs.resolve.outputs.version }}"
+          mkdir -p out
+          cp shell/GameHubApk/app/build/outputs/apk/debug/app-debug.apk \
+             "out/Gamehub_v${V}.apk"
+          sha256sum "out/Gamehub_v${V}.apk" > "out/Gamehub_v${V}.apk.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gamehub-apk
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: [resolve, build-exe, build-apk]
+    if: ${{ needs.resolve.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: 汇总产物并生成 SHA256SUMS / BUILD-INFO
+        env:
+          V: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          EXE="$(find dist -name 'Gamehub_v*.exe' | head -1)"
+          APK="$(find dist -name 'Gamehub_v*.apk' | head -1)"
+          python3 tools/make_release_manifest.py \
+            --version "$V" \
+            --exe "$EXE" \
+            --apk "$APK" \
+            --commit "$GITHUB_SHA" \
+            --note "由 GitHub Actions 从 tag shell-v${V} 自动构建；EXE 暂未代码签名，APK 为 debug 签名。" \
+            --out-dir release-meta
+          cp release-meta/SHA256SUMS.txt dist/SHA256SUMS.txt
+          cp release-meta/BUILD-INFO.txt dist/BUILD-INFO.txt
+
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: shell-v${{ needs.resolve.outputs.version }}
+          name: GameHub v${{ needs.resolve.outputs.version }}（壳安装包）
+          body: |
+            ## GameHub 壳安装包 v${{ needs.resolve.outputs.version }}
+
+            由 CI 从对应 tag 自动构建。业务代码可通过应用内热更更新，无需重下壳。
+
+            - 安装后如遇 Windows SmartScreen：更多信息 → 仍要运行（签名申请中）。
+            - 校验下载完整性：`sha256sum -c SHA256SUMS.txt`。
+            - 构建来源与工具链见 `BUILD-INFO.txt`。
+          files: |
+            dist/**/Gamehub_v*.exe
+            dist/**/Gamehub_v*.apk
+            dist/SHA256SUMS.txt
+            dist/BUILD-INFO.txt
