@@ -1,0 +1,26 @@
+# ===== 构建中间产物 / 依赖 =====
+**/work/
+**/dist/
+**/build/
+**/.gradle/
+**/node_modules/
+
+# ===== 打包产物（Release 二进制由发布页/CI 提供，不进 git） =====
+*.exe
+*.apk
+*.aab
+*.zip
+*.sha256
+
+# ===== 本机 SDK 路径 =====
+**/local.properties
+
+# ===== nodejs-mobile 预编译运行时（第三方库，用 fetch-node.sh 固定版本获取） =====
+GameHubApk/app/libnode/
+
+# ===== NDK 编译产物（build-native.sh 从 cpp/ 生成；libc++_shared.so 来自 NDK） =====
+GameHubApk/app/src/main/jniLibs/
+
+# ===== 系统/编辑器杂项 =====
+.DS_Store
+*.log
