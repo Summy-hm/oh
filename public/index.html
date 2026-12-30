@@ -4277,7 +4277,12 @@
           ? '先点「⬆ 上传到 GameHub」把文件传上去，或回「网址」页填一个入口'
           : '填一个入口网址，或者写点代码', 'err');
       }
-      for (const u of urlList) if (!/^https?:\/\/\S+$/i.test(u.url)) return toast('网址需以 http:// 或 https:// 开头', 'err');
+      const siteAssetRe = /^\/(?:gamehub|game|blob|p)\//;
+      for (const u of urlList) {
+        if (!/^https?:\/\/\S+$/i.test(u.url) && !siteAssetRe.test(u.url)) {
+          return toast('网址需以 http(s):// 开头，或使用 /gamehub/ 站内路径', 'err');
+        }
+      }
       if (new Blob([code]).size > 200 * 1024) return toast('代码超过 200KB，删一点再发', 'err');
       if (uploading > 0) return toast('截图还在上传，请稍候', 'err');
 

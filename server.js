@@ -715,7 +715,7 @@ async function fetchSiteTitle(url) {
 
 async function ensureTitles(game) {
   await Promise.all((game.urls || []).map(async (item) => {
-    if (isInnerUrl(item.url)) {
+    if (isInnerUrl(item.url) || isSiteAssetUrl(item.url)) {
       item.title = `《${game.title}》· 在线试玩`;
       item.titleAt = now();
       return;
@@ -735,7 +735,7 @@ async function probeUrl(item) {
     if (item.failCount >= 2) item.ok = false;
     return wasOk && item.ok === false;
   };
-  if (isInnerUrl(item.url)) {
+  if (isInnerUrl(item.url) || isSiteAssetUrl(item.url)) {
     item.ok = true;
     item.failCount = 0;
     item.lastCheck = now();
@@ -773,7 +773,7 @@ async function quickCheckGame(game, opts) {
     let error = '';
     try {
       const u = new URL(absUrl(item.url));
-      if (BLOCKED_HOST.test(u.hostname) && !isInnerUrl(item.url)) throw new Error('内网地址不检测');
+      if (BLOCKED_HOST.test(u.hostname) && !(isInnerUrl(item.url) || isSiteAssetUrl(item.url))) throw new Error('内网地址不检测');
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 6000);
       const res = await fetch(u.toString(), {
@@ -943,9 +943,12 @@ const publicUser = (u) => ({ id: u.id, username: u.username, avatar: u.avatar ||
 /* 站内代码作品的入口：/g/<gameId>，相对路径，渲染时按当前主机打开 */
 const INNER_URL_RE = /^\/(?:g|play)\/[A-Za-z0-9_-]+$/;
 const isInnerUrl = (u) => INNER_URL_RE.test(String(u || ''));
+/* 上传后得到的站内文件入口（相对路径，不带主机/端口）：/gamehub、/game、/blob、/p */
+const SITE_ASSET_RE = /^\/(?:gamehub|game|blob|p)\/[^\s?#]+$/i;
+const isSiteAssetUrl = (u) => SITE_ASSET_RE.test(String(u || ''));
 function absUrl(u) {
   const str = String(u || '');
-  if (isInnerUrl(str)) return 'http://127.0.0.1:' + PORT + str;
+  if (isInnerUrl(str) || isSiteAssetUrl(str)) return 'http://127.0.0.1:' + PORT + str;
   return str;
 }
 
@@ -1138,7 +1141,7 @@ function parseGamePayload(body, oldGame) {
     const value = String((item && item.url) || '').trim();
     const label = String((item && item.label) || '').trim().slice(0, 20);
     if (!value) continue;
-    if (!isValidUrl(value) && !isInnerUrl(value)) return { error: `网址格式不正确：${value}` };
+    if (!isValidUrl(value) && !isInnerUrl(value) && !isSiteAssetUrl(value)) return { error: `网址格式不正确：${value}` };
     urls.push(Object.assign({ label: label || '链接', url: value, title: '', titleAt: 0, ok: true, failCount: 0, lastCheck: 0, clicks: 0 }, oldTitles[value] || {}));
   }
   if (!urls.length && !code.trim()) return { error: '至少填写一个游戏网址，或者写点代码' };
@@ -2785,12 +2788,10 @@ async function handleApi(req, res, pathname) {
     }
     const saved = saveGameFile(buf, qp.get('name'));
     if (saved.error) return sendJSON(res, 400, { ok: false, message: saved.error });
-    const proto = String(req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
     return sendJSON(res, 200, {
       ok: true,
-      url: proto + '://' + host + '/game/' + saved.name,
-      path: '/game/' + saved.name,
+      url: '/gamehub/' + saved.name,
+      path: '/gamehub/' + saved.name,
       name: saved.original,
       size: buf.length
     });
@@ -2981,15 +2982,13 @@ async function handleApi(req, res, pathname) {
     const buf = await readRawBody(req, 12 * 1024 * 1024);
     const saved = saveBlob(buf, qp.get('name') || 'index.html');
     if (saved.error) return sendJSON(res, 400, { ok: false, message: saved.error });
-    const host = req.headers.host || ('localhost:' + PORT);
-    const proto = (req.headers['x-forwarded-proto'] || 'https').split(',')[0].trim();
     return sendJSON(res, 200, {
       ok: true,
       id: saved.id,
       ext: saved.ext,
       name: saved.original,
-      path: '/game/' + saved.name,
-      url: proto + '://' + host + '/game/' + saved.name
+      path: '/gamehub/' + saved.name,
+      url: '/gamehub/' + saved.name
     });
   }
 
@@ -4974,6 +4973,30 @@ loadDB();
   });
   if (changed) saveDB();
 })();
+
+/* 上传入口归一：去掉 http://127.0.0.1:port 等主机前缀，/game /blob /p 统一为 /gamehub/<文件> */
+(function migrateAssetUrls() {
+  const fileRe = /^\/(?:game|blob|p)\/([a-f0-9]{8,32}\.[a-z0-9]{1,8})$/i;
+  let changed = 0;
+  const normalize = (raw) => {
+    const s = String(raw || '');
+    if (!s) return null;
+    let pathname = s;
+    if (/^https?:\/\//i.test(s)) {
+      try { pathname = new URL(s).pathname; } catch (e) { return null; }
+    }
+    const m = pathname.match(fileRe);
+    if (!m) return null;
+    const next = '/gamehub/' + m[1];
+    return next === s ? null : next;
+  };
+  (db.games || []).forEach((g) => (g.urls || []).forEach((u) => {
+    const n = normalize(u.url);
+    if (n) { u.url = n; changed += 1; }
+  }));
+  if (changed) { saveDB(); console.log('[migrate] 归一化上传入口 ' + changed + ' 条 -> /gamehub/'); }
+})();
+
 ensureBuiltinAdmin();
 
 /* 存量账号没有服务授权码的，启动时补一个（内容随意，只为「所有用户都有」） */
@@ -5031,7 +5054,7 @@ const server = http.createServer((req, res) => {
   /* 上传文件统一地址 /game/<id>.<后缀>：先在 blob/files 目录找真实文件；
      若 <id> 是带站内代码的游戏且后缀为 html，则直接进入游戏运行页。
      都不命中时不拦截，继续走后面的 /game/<id>.html -> /g/<id> 旧跳转。 */
-  const gameAsset = pathname.match(/^\/game\/([A-Za-z0-9_-]{4,64}\.[A-Za-z0-9]{1,8})$/);
+  const gameAsset = pathname.match(/^\/(?:gamehub|game)\/([A-Za-z0-9_-]{4,64}\.[A-Za-z0-9]{1,8})$/);
   if (gameAsset) {
     const assetFileName = path.basename(gameAsset[1]);
     if (/^[a-f0-9]{8,32}\.[a-z0-9]{1,8}$/i.test(assetFileName)) {

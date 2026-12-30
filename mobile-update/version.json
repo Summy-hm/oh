@@ -1,7 +1,7 @@
 {
-  "version": "2.11.6",
+  "version": "2.11.7",
   "package": "gamehub-package.json",
-  "sha256": "af12d6a13592023007903f482fbbae529b1639ad16bcf0cba6a99a58bebe70d5",
-  "notes": "上传文件统一输出 /game/<id>.<后缀> 地址，兼容旧 /blob、/p 链接",
-  "publishedAt": "2026-12-30T12:49:18Z"
+  "sha256": "5f6dd9fdf4ac24c536d7de1e9c016b4caab2aaaf9b956a4ab75c9fef992b21c6",
+  "notes": "上传入口改为站内相对路径 /gamehub/<id>.<后缀>，去掉 127.0.0.1:端口；旧 /game /blob /p 自动兼容并迁移",
+  "publishedAt": "2026-12-30T12:56:11Z"
 }
