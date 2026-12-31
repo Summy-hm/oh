@@ -1,0 +1,33 @@
+GameHub release build info
+============================
+shellVersion: 2.11.9
+androidVersionCode: 6
+hotUpdateChannelVersion: 2.11.9
+manifestGeneratedAt: 2026-12-31T11:22:54Z
+sourceSnapshotCommit: cc7b797d6b34eeb23056a7ec3b7ee1f81f37e1c2
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.11.9.apk
+    bytes: 21845825
+    sha256: fc0a0045777b2130546d7bc6f0e9d1ea389f79107abca9b4a4e461d3b3387e48
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+toolchain:
+  exeNode: v22.24.0 (官方 win-x64)
+  exePackaging: Node SEA + postject + resedit (build-exe.sh)
+  apkNode: v18.20.4 (nodejs-mobile)
+  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2, arm64-v8a
+
+signing:
+  exe: unsigned (Authenticode; SignPath OSS 申请中)
+  apk: debug-signed (release keystore 不入库)
+
+notes: |
+  本机用公开 shell/ 源码构建（非 CI）：EXE Node SEA + postject；APK Gradle 7.6.2/JDK11/NDK。
+  业务代码与热更通道均为 2.11.9；黑底图标需重装本壳，Pages 等 JS 修复亦可经热更下发。
+  EXE 未商业签名，APK 为 debug 签名；SignPath 申请中。
