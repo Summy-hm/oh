@@ -100,6 +100,8 @@ GitHub Pages、Vercel、Netlify、Cloudflare Pages 这类只能托管静态文�
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 否 | 站点级发信兜底；不填就在站内按人配置（服务授权码 = 该邮箱的 SMTP 授权码） |
 | `SMS_WEBHOOK` / `SMS_SIGN` | 否 | 短信验证码通道 |
 | `GH_SMTP_DEV` | 否 | 设 `1` 时只回显验证码不发信，本地调试用 |
+| `PAGES_DEPLOY_TOKEN` | 公网接收端必填 | Pages 远程部署令牌。帽子云等“被发布”的服务必须设置一串足够长的随机值；发布端在“我的 → Pages → 公网发布设置”填同一个令牌。仅本机/局域网使用时可不设。 |
+| `PAGES_PUBLISH_URL` | 否 | 发布端默认的公网目标地址（如 `https://gamehub-xxxx.maozi.io`）；也可在 Pages 设置页填写并保存在数据库。 |
 
 ---
 
@@ -117,10 +119,22 @@ curl -s -o /dev/null -w '%{http_code}\n' https://你的域名/api/me     # 期�
 
 ## 六、迁移已有数据
 
-`data/` 目录就是全部数据：`db.json`、`uploads/`、`files/`、`blob/`。
+`data/` 目录就是全部数据：`db.json`、`uploads/`、`files/`、`blob/`、`pages/`（Pages 静态部署文件）。
 
 1. 老站管理后台导出 `db.json`
 2. 新平台起来后，管理员登录 → 导入
 3. 需要保留作品压缩包与截图，就把 `uploads/`、`files/`、`blob/` 整目录拷到新盘的 `DATA_DIR` 下
 
 > `data/` 里有 SMTP 授权码和密码哈希，**永远不要提交到 Git**（`.gitignore`、`.dockerignore` 都已排除）。
+
+---
+
+## 七、Pages 一键发布到公网
+
+Pages 默认只在本机/局域网提供 `/gameplay/<用户名>/<页面ID>/<标题>/` 链接。要让外部网络访问，把一个公网实例（如帽子云）作为接收端：
+
+1. 公网实例部署包含 Pages 功能的版本，并设置环境变量 `PAGES_DEPLOY_TOKEN=<长随机串>`，确认 `DATA_DIR` 挂了持久盘（否则重新部署后 `pages/` 被清空）。
+2. 本机/APK/EXE 打开“我的 → Pages → 公网发布设置”，填公网地址（例如 `https://gamehub-xxxx.maozi.io`）和同一个令牌，保存。
+3. 在自己的 Page 上点“发布到公网”，服务端会把整站文件经 `/api/remote-deploy`（令牌鉴权）同步到公网实例，并返回可公开访问的 `/gameplay/...` 链接。
+
+令牌只通过请求头 `X-Pages-Token` 传输、只保存在服务端数据库；公网接收端未配置令牌时该接口直接返回 401。
