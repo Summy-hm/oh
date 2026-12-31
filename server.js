@@ -24,6 +24,7 @@ const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const FILE_DIR = path.join(DATA_DIR, 'files');   // 上传后作为游戏入口的文件
 const BLOB_DIR = path.join(DATA_DIR, 'blob');    // 代码工作台上传的文件，统一对外 /game/<id>.<ext>
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const PAGES_DIR = path.join(DATA_DIR, 'pages'); // 用户 Pages 静态部署目录：pages/<pageId>/
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const CATEGORIES = ['增量游戏', '模组树', '放置挂机', '联机放置', '点击放置', '模拟经营', '模拟', '挖矿', '修仙',
@@ -43,7 +44,7 @@ const MAX_PENDING_CODES = 10;      // 未用兑换码最多囤 10 个
 const CODE_LEN = 10;               // 兑换码长度（base64 片段）
 
 /* ==================== 数据层 ==================== */
-let db = { users: [], games: [], reports: [], orgs: [], pulls: [], seq: 0, aliases: {}, settings: { oauth: {} }, scanTokens: {}, scanSessions: {}, loginTickets: {}, regCodes: [], regTickets: {} };
+let db = { users: [], games: [], reports: [], orgs: [], pulls: [], pages: [], seq: 0, aliases: {}, settings: { oauth: {} }, scanTokens: {}, scanSessions: {}, loginTickets: {}, regCodes: [], regTickets: {} };
 
 function normalizeUser(u) {
   const merged = Object.assign(
@@ -5023,6 +5024,518 @@ ensureUserRegCodes();
 
 snapshotIfNeeded();
 
+/* ==================== Pages：用户静态页部署 ==================== */
+const pagesHttp = require('http');
+const pagesHttps = require('https');
+const pagesZlib = require('zlib');
+
+const PAGE_MAX_BYTES = 48 * 1024 * 1024;   // 单个部署总体积（base64 前的二进制）
+const PAGE_MAX_FILE = 12 * 1024 * 1024;    // 单文件上限
+const PAGE_MAX_FILES = 2000;
+
+function pageSlug(title) {
+  const s = String(title || 'page').trim()
+    .replace(/[\\/:*?"<>|#?]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/[^\p{L}\p{N}._-]+/gu, '')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+  return s || 'page';
+}
+
+function pageDir(id) {
+  return path.join(PAGES_DIR, String(id));
+}
+
+function gameplayPath(p) {
+  const ns = encodeURIComponent(p.ownerName || 'user');
+  return '/gameplay/' + ns + '/' + p.id + '/' + encodeURIComponent(pageSlug(p.title)) + '/';
+}
+
+function pagePublicView(p) {
+  const localUrl = gameplayPath(p);
+  const remoteUrl = (p.remote && p.remote.published && p.remote.url) ? p.remote.url : '';
+  return {
+    id: p.id, title: p.title, ownerName: p.ownerName,
+    source: p.source || { type: 'files' },
+    fileCount: p.fileCount || 0, bytes: p.bytes || 0,
+    createdAt: p.createdAt, updatedAt: p.updatedAt,
+    localUrl, remote: p.remote || { published: false }, remoteUrl
+  };
+}
+
+/* 清洗压缩包/相对路径，拒绝目录穿越与绝对路径 */
+function safePageRelPath(rel) {
+  let s = String(rel || '').replace(/\\/g, '/').replace(/^[A-Za-z]:/, '');
+  const parts = [];
+  for (const seg of s.split('/')) {
+    if (!seg || seg === '.' || seg === '') continue;
+    if (seg === '..') throw new Error('压缩包包含非法的上级目录路径');
+    if (seg === '\0') continue;
+    parts.push(seg);
+  }
+  return parts.join('/');
+}
+
+function writePageFiles(id, fileMap) {
+  const root = pageDir(id);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.mkdirSync(root, { recursive: true });
+  let count = 0;
+  let bytes = 0;
+  let hasIndex = false;
+  for (const [rawRel, buf] of fileMap) {
+    const rel = safePageRelPath(rawRel);
+    if (!rel || !Buffer.isBuffer(buf) || !buf.length) continue;
+    if (buf.length > PAGE_MAX_FILE) throw new Error('单个文件超过 12MB：' + rel);
+    bytes += buf.length;
+    count += 1;
+    if (count > PAGE_MAX_FILES) throw new Error('文件数量超过 ' + PAGE_MAX_FILES);
+    if (bytes > PAGE_MAX_BYTES) throw new Error('部署总体积超过 48MB');
+    const target = path.join(root, rel);
+    if (target !== root && !target.startsWith(root + path.sep)) {
+      throw new Error('非法文件路径：' + rel);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, buf);
+    if (rel.toLowerCase() === 'index.html') hasIndex = true;
+  }
+  if (!count) throw new Error('没有可部署的文件');
+  if (!hasIndex) throw new Error('缺少入口 index.html（请确认仓库/压缩包根目录或所选文件夹内有 index.html）');
+  return { fileCount: count, bytes };
+}
+
+/* 最小 ZIP 读取（store / deflate），用于仓库归档与 zip 上传，零第三方依赖 */
+function unzipToMap(buf) {
+  let eocd = -1;
+  const minStart = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minStart; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 zip（找不到中央目录结束标记）');
+  const total = buf.readUInt16LE(eocd + 10);
+  let off = buf.readUInt32LE(eocd + 16);
+  const out = new Map();
+  for (let n = 0; n < total; n++) {
+    if (off + 46 > buf.length || buf.readUInt32LE(off) !== 0x02014b50) break;
+    const flags = buf.readUInt16LE(off + 8);
+    const method = buf.readUInt16LE(off + 10);
+    const compSize = buf.readUInt32LE(off + 20);
+    const nameLen = buf.readUInt16LE(off + 28);
+    const extraLen = buf.readUInt16LE(off + 30);
+    const commentLen = buf.readUInt16LE(off + 32);
+    const localOff = buf.readUInt32LE(off + 42);
+    const nameBuf = buf.slice(off + 46, off + 46 + nameLen);
+    const name = (flags & 0x800) ? nameBuf.toString('utf8') : nameBuf.toString('latin1');
+    off += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/')) continue;
+    if (compSize === 0xffffffff) throw new Error('暂不支持 ZIP64 超大归档');
+    const lhNameLen = buf.readUInt16LE(localOff + 26);
+    const lhExtraLen = buf.readUInt16LE(localOff + 28);
+    const dataStart = localOff + 30 + lhNameLen + lhExtraLen;
+    const raw = buf.slice(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) data = raw;
+    else if (method === 8) {
+      try { data = pagesZlib.inflateRawSync(raw); } catch (e) { continue; }
+    } else {
+      continue; // 不支持的压缩算法（如 bzip2/lzma），跳过
+    }
+    try {
+      const rel = safePageRelPath(name);
+      if (rel) out.set(rel, data);
+    } catch (e) { /* 跳过非法路径条目 */ }
+  }
+  if (!out.size) throw new Error('zip 中没有可读取的文件');
+  return out;
+}
+
+/* GitHub/Gitee 仓库归档通常带一层 <repo>-<branch>/ 顶层目录，剥掉它 */
+function stripTopLevelDir(map) {
+  const keys = [...map.keys()];
+  const roots = new Set(keys.map((k) => k.split('/')[0]));
+  if (roots.size !== 1) return map;
+  const top = [...roots][0] + '/';
+  const rootHasIndex = keys.some((k) => k.toLowerCase() === 'index.html');
+  const nestedHasIndex = keys.some((k) =>
+    k.toLowerCase().startsWith(top.toLowerCase()) &&
+    k.slice(top.length).toLowerCase() === 'index.html');
+  if (rootHasIndex || !nestedHasIndex) return map;
+  const out = new Map();
+  for (const [k, v] of map) {
+    if (k.startsWith(top)) out.set(k.slice(top.length), v);
+  }
+  return out;
+}
+
+function pagesHttpBuffer(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    let lib;
+    try { lib = String(url).startsWith('https:') ? pagesHttps : pagesHttp; }
+    catch (e) { return reject(e); }
+    const req = lib.get(url, {
+      headers: { 'User-Agent': 'GameHub-Pages', 'Accept': '*/*' }
+    }, (resp) => {
+      const status = resp.statusCode || 0;
+      if ([301, 302, 303, 307, 308].includes(status) && resp.headers.location && redirects > 0) {
+        resp.resume();
+        const next = new URL(resp.headers.location, url).toString();
+        return resolve(pagesHttpBuffer(next, redirects - 1));
+      }
+      if (status !== 200) {
+        resp.resume();
+        return reject(new Error('下载仓库归档失败：HTTP ' + status));
+      }
+      const chunks = [];
+      let size = 0;
+      resp.on('data', (c) => {
+        size += c.length;
+        if (size > PAGE_MAX_BYTES + 8 * 1024 * 1024) {
+          req.destroy(new Error('仓库归档过大（>48MB）'));
+        } else {
+          chunks.push(c);
+        }
+      });
+      resp.on('end', () => resolve(Buffer.concat(chunks)));
+      resp.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(45000, () => req.destroy(new Error('下载仓库超时')));
+  });
+}
+
+function parseRepoUrl(raw) {
+  const m = /^https?:\/\/(?:www\.)?(github\.com|gitee\.com)\/([^/]+)\/([^/#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+))?\/?(?:[#?].*)?$/i
+    .exec(String(raw || '').trim());
+  if (!m) return null;
+  return { host: m[1].toLowerCase(), owner: m[2], repo: m[3], ref: m[4] || '' };
+}
+
+async function downloadRepoToMap(repoUrl, branch) {
+  const info = parseRepoUrl(repoUrl);
+  if (!info) throw new Error('仅支持公开的 github.com / gitee.com 仓库地址');
+  const branches = [...new Set([branch, info.ref, 'main', 'master'].filter(Boolean))];
+  let lastErr = null;
+  for (const b of branches) {
+    const enc = encodeURIComponent(b);
+    const url = info.host === 'github.com'
+      ? 'https://codeload.github.com/' + info.owner + '/' + info.repo + '/zip/refs/heads/' + enc
+      : 'https://gitee.com/' + info.owner + '/' + info.repo + '/repository/archive/' + enc + '.zip';
+    try {
+      const zip = await pagesHttpBuffer(url);
+      const map = stripTopLevelDir(unzipToMap(zip));
+      return { map, branch: b };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('仓库下载失败（确认是公开仓库，且默认分支为 main/master，或手动填写分支）');
+}
+
+function walkPageFiles(root) {
+  const out = {};
+  const walk = (dir, prefix) => {
+    for (const name of fs.readdirSync(dir)) {
+      const full = path.join(dir, name);
+      const rel = prefix ? prefix + '/' + name : name;
+      const st = fs.statSync(full);
+      if (st.isDirectory()) walk(full, rel);
+      else out[rel] = fs.readFileSync(full).toString('base64');
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+async function pagesPostJSON(url, headers, payload, timeoutMs = 120000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, headers),
+      body: JSON.stringify(payload),
+      signal: ctrl.signal
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (e) {}
+    return { status: resp.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* 处理 /api/pages* 与 /api/remote-deploy；返回 true 表示已响应 */
+async function handlePagesApi(req, res, pathname) {
+  /* ---- 公网接收端：本机一键发布到帽子云时调用，令牌鉴权而非登录态 ---- */
+  if (pathname === '/api/remote-deploy' && req.method === 'POST') {
+    const expected = process.env.PAGES_DEPLOY_TOKEN ||
+      (db.settings && db.settings.pagesDeploy && db.settings.pagesDeploy.token) || '';
+    const token = req.headers['x-pages-token'] || '';
+    if (!expected || token !== expected) {
+      return sendJSON(res, 401, { ok: false, message: '部署令牌无效或服务端未配置 PAGES_DEPLOY_TOKEN' }), true;
+    }
+    let body;
+    try { body = await readBody(req, PAGE_MAX_BYTES * 1.6); }
+    catch (e) { return sendJSON(res, 400, { ok: false, message: e.message }), true; }
+
+    const namespace = String(body.namespace || '').trim();
+    const pageId = String(body.pageId || '').trim();
+    const title = String(body.title || '').slice(0, 60) || 'Page';
+    if (!/^[\w\u4e00-\u9fa5-]{1,40}$/u.test(namespace) || !/^[a-f0-9]{8,32}$/i.test(pageId)) {
+      return sendJSON(res, 400, { ok: false, message: 'namespace/pageId 不合法' }), true;
+    }
+    const files = new Map();
+    const rawFiles = body.files || {};
+    for (const [rel, b64] of Object.entries(rawFiles)) {
+      if (typeof b64 !== 'string') continue;
+      files.set(rel, Buffer.from(b64, 'base64'));
+    }
+    let stat;
+    try { stat = writePageFiles(pageId, files); }
+    catch (e) { return sendJSON(res, 400, { ok: false, message: e.message }), true; }
+
+    if (!Array.isArray(db.pages)) db.pages = [];
+    let page = db.pages.find((p) => p.id === pageId);
+    const now = nowISO();
+    if (!page) {
+      page = {
+        id: pageId, ownerId: 'remote:' + namespace, ownerName: namespace,
+        title, source: { type: 'remote' }, remoteManaged: true,
+        fileCount: stat.fileCount, bytes: stat.bytes,
+        createdAt: now, updatedAt: now, remote: { published: true }
+      };
+      db.pages.push(page);
+    } else {
+      page.title = title;
+      page.fileCount = stat.fileCount;
+      page.bytes = stat.bytes;
+      page.updatedAt = now;
+    }
+    saveDB();
+    return sendJSON(res, 200, { ok: true, url: gameplayPath(page) }), true;
+  }
+
+  if (!pathname.startsWith('/api/pages')) return false;
+
+  const user = getSessionUser(req);
+  if (!user) { sendJSON(res, 401, { ok: false, message: '请先登录' }); return true; }
+
+  /* 发布目标配置（管理员） */
+  if (pathname === '/api/pages/config' && req.method === 'GET') {
+    const cfg = (db.settings && db.settings.pagesDeploy) || {};
+    return sendJSON(res, 200, {
+      ok: true,
+      config: {
+        baseUrl: cfg.baseUrl || process.env.PAGES_PUBLISH_URL || '',
+        hasToken: !!(cfg.token || process.env.PAGES_DEPLOY_TOKEN),
+        canEdit: user.role === 'admin'
+      }
+    }), true;
+  }
+
+  if (pathname === '/api/pages/config' && req.method === 'PUT') {
+    if (user.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '仅管理员可配置公网发布目标' }), true;
+    const body = await readBody(req, 64 * 1024);
+    db.settings = db.settings || {};
+    const old = db.settings.pagesDeploy || {};
+    db.settings.pagesDeploy = {
+      baseUrl: String(body.baseUrl || old.baseUrl || '').replace(/\/+$/, '').trim(),
+      token: body.token ? String(body.token) : (old.token || '')
+    };
+    saveDB();
+    return sendJSON(res, 200, { ok: true, config: { baseUrl: db.settings.pagesDeploy.baseUrl, hasToken: !!db.settings.pagesDeploy.token, canEdit: true } }), true;
+  }
+
+  /* 列表 */
+  if (pathname === '/api/pages' && req.method === 'GET') {
+    if (!Array.isArray(db.pages)) db.pages = [];
+    const list = db.pages
+      .filter((p) => p.ownerId === user.id)
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .map(pagePublicView);
+    return sendJSON(res, 200, { ok: true, pages: list }), true;
+  }
+
+  /* 创建部署 */
+  if (pathname === '/api/pages' && req.method === 'POST') {
+    if (!hit('pages:create:' + user.id, 20, 3600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '部署太频繁，稍后再试' }), true;
+    }
+    const body = await readBody(req, PAGE_MAX_BYTES * 1.6);
+    const title = String(body.title || '').trim().slice(0, 60);
+    if (!title) return sendJSON(res, 400, { ok: false, message: '请填写页面标题' }), true;
+
+    let fileMap = new Map();
+    let source = { type: 'files' };
+    try {
+      if (body.source === 'repo' || body.repoUrl) {
+        const r = await downloadRepoToMap(String(body.repoUrl || ''), String(body.branch || ''));
+        fileMap = r.map;
+        source = { type: 'repo', repoUrl: String(body.repoUrl || ''), branch: r.branch };
+      } else if (body.files && typeof body.files === 'object') {
+        for (const [rel, b64] of Object.entries(body.files)) {
+          if (typeof b64 !== 'string' || !b64) continue;
+          fileMap.set(rel, Buffer.from(b64, 'base64'));
+        }
+      } else if (body.html) {
+        fileMap.set('index.html', Buffer.from(String(body.html), 'utf8'));
+      } else {
+        return sendJSON(res, 400, { ok: false, message: '没有收到文件或仓库地址' }), true;
+      }
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message }), true;
+    }
+
+    // 文件夹上传 / 压缩包可能自带一层同名根目录，统一剥掉以便找到 index.html
+    fileMap = stripTopLevelDir(fileMap);
+
+    const id = crypto.randomBytes(9).toString('hex');
+    let stat;
+    try { stat = writePageFiles(id, fileMap); }
+    catch (e) {
+      fs.rmSync(pageDir(id), { recursive: true, force: true });
+      return sendJSON(res, 400, { ok: false, message: e.message }), true;
+    }
+
+    if (!Array.isArray(db.pages)) db.pages = [];
+    const now = nowISO();
+    const page = {
+      id, ownerId: user.id, ownerName: user.username, title,
+      source, fileCount: stat.fileCount, bytes: stat.bytes,
+      createdAt: now, updatedAt: now, remote: { published: false }
+    };
+    db.pages.push(page);
+    saveDB();
+    return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
+  }
+
+  const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32})(?:\/(publish))?$/i);
+  if (m) {
+    const page = (db.pages || []).find((p) => p.id === m[1]);
+    if (!page) return sendJSON(res, 404, { ok: false, message: '页面不存在' }), true;
+    if (page.ownerId !== user.id && user.role !== 'admin') {
+      return sendJSON(res, 403, { ok: false, message: '无权操作该页面' }), true;
+    }
+
+    /* 发布到公网（帽子云） */
+    if (m[2] === 'publish' && req.method === 'POST') {
+      const cfg = (db.settings && db.settings.pagesDeploy) || {};
+      const base = String(cfg.baseUrl || process.env.PAGES_PUBLISH_URL || '').replace(/\/+$/, '');
+      const token = cfg.token || process.env.PAGES_DEPLOY_TOKEN || '';
+      if (!base || !token) {
+        return sendJSON(res, 400, {
+          ok: false, code: 'NEED_PUBLISH_CONFIG',
+          message: '还没配置公网发布地址和部署令牌（管理员在下方“公网发布设置”填写）'
+        }), true;
+      }
+      const root = pageDir(page.id);
+      if (!fs.existsSync(root)) return sendJSON(res, 404, { ok: false, message: '本地页面文件已丢失，无法发布' }), true;
+      const files = walkPageFiles(root);
+      let r;
+      try {
+        r = await pagesPostJSON(base + '/api/remote-deploy', { 'x-pages-token': token }, {
+          namespace: page.ownerName, pageId: page.id, title: page.title, files
+        });
+      } catch (e) {
+        return sendJSON(res, 502, { ok: false, message: '连接公网发布端失败：' + e.message }), true;
+      }
+      if (r.status !== 200 || !r.data.ok) {
+        return sendJSON(res, 502, { ok: false, message: '公网发布失败：' + (r.data && r.data.message || r.status) }), true;
+      }
+      page.remote = {
+        published: true,
+        baseUrl: base,
+        url: base + r.data.url,
+        publishedAt: nowISO()
+      };
+      page.updatedAt = nowISO();
+      saveDB();
+      return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
+    }
+
+    /* 删除 */
+    if (!m[2] && req.method === 'DELETE') {
+      fs.rmSync(pageDir(page.id), { recursive: true, force: true });
+      db.pages = (db.pages || []).filter((p) => p.id !== page.id);
+      saveDB();
+      return sendJSON(res, 200, { ok: true }), true;
+    }
+  }
+
+  return false;
+}
+
+/* /gameplay/<用户名>/<pageId>/<标题>/<资源...> 与 ?playusername=&playid= */
+function serveGameplay(req, res, pathname, urlObj) {
+  if (pathname === '/gameplay' || pathname === '/gameplay/') {
+    const pid = urlObj.searchParams.get('playid') || urlObj.searchParams.get('id');
+    if (pid && /^[a-f0-9]{8,32}$/i.test(pid)) {
+      const page = (db.pages || []).find((p) => p.id === pid);
+      if (page) {
+        res.writeHead(302, { Location: gameplayPath(page) });
+        return res.end();
+      }
+      // 远程记录可能尚未在本机库：仍按 id 尝试目录
+      if (fs.existsSync(path.join(PAGES_DIR, pid, 'index.html'))) {
+        res.writeHead(302, { Location: '/gameplay/u/' + pid + '/page/' });
+        return res.end();
+      }
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('404 Page Not Found');
+  }
+
+  const m = pathname.match(/^\/gameplay\/([^/]+)\/([a-f0-9]{8,32})(?:\/(.*))?$/i);
+  if (!m) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    return res.end('404 Not Found');
+  }
+  const pageId = m[2];
+  const root = pageDir(pageId);
+  if (!fs.existsSync(root)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('404 Page Not Found');
+  }
+
+  let rest = '';
+  try { rest = m[3] ? decodeURIComponent(m[3]) : ''; } catch (e) { rest = m[3] || ''; }
+
+  const tryServe = (rel) => {
+    const safe = safePageRelPath(rel);
+    if (!safe) return false;
+    const target = path.join(root, safe);
+    if (target !== root && !target.startsWith(root + path.sep)) return false;
+    try {
+      const st = fs.statSync(target);
+      if (st.isFile()) { serveFile(res, target); return true; }
+      if (st.isDirectory()) {
+        const idx = path.join(target, 'index.html');
+        if (fs.existsSync(idx)) { serveFile(res, idx); return true; }
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  if (rest) {
+    // 规范地址第一段是标题 slug；先按完整相对路径找，再尝试剥掉标题段
+    if (tryServe(rest)) return;
+    const stripped = rest.split('/').slice(1).join('/');
+    if (stripped && tryServe(stripped)) return;
+    // 无扩展名路径按 SPA 回退 index.html
+    if (!path.extname(rest.split('/').pop() || '')) {
+      const idx = path.join(root, 'index.html');
+      if (fs.existsSync(idx)) return serveFile(res, idx);
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end('404 Asset Not Found');
+  }
+
+  const idx = path.join(root, 'index.html');
+  if (fs.existsSync(idx)) return serveFile(res, idx);
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  return res.end('404 Missing index.html');
+}
+
 const server = http.createServer((req, res) => {
   const pathname = (req.url || '/').split('?')[0];
 
@@ -5044,13 +5557,24 @@ const server = http.createServer((req, res) => {
         }
       }
     }
-    handleApi(req, res, pathname).catch((err) => {
+    const apiFallback = (err) => {
       console.error('[api]', err);
       if (!res.headersSent) {
         const bad = err.message === '请求格式错误' || err.message === '请求体过大';
         sendJSON(res, bad ? 400 : 500, { ok: false, message: err.message || '服务器内部错误' });
       }
-    });
+    };
+
+    if (pathname === '/api/remote-deploy' || pathname.startsWith('/api/pages')) {
+      handlePagesApi(req, res, pathname)
+        .then((handled) => {
+          if (handled === false) return handleApi(req, res, pathname).catch(apiFallback);
+        })
+        .catch(apiFallback);
+      return;
+    }
+
+    handleApi(req, res, pathname).catch(apiFallback);
     return;
   }
 
@@ -5107,6 +5631,11 @@ const server = http.createServer((req, res) => {
 
   const playDoc = pathname.match(/^\/play\/([A-Za-z0-9_-]+)$/);
   if (playDoc) return serveGameDoc(req, res, playDoc[1]);
+
+  /* Pages 静态部署：/gameplay/<user>/<id>/<title>/... 与 ?playusername=&playid= */
+  if (pathname === '/gameplay' || pathname === '/gameplay/' || pathname.startsWith('/gameplay/')) {
+    return serveGameplay(req, res, pathname, new URL(req.url, 'http://localhost'));
+  }
 
   if (pathname === '/browse' || pathname === '/browse/') {
     return serveSSR(req, res, renderBrowsePage(req, new URL(req.url, 'http://localhost').searchParams));

@@ -8,7 +8,7 @@ GameHub 启动图标生成脚本（字标 + 副标题）。
 输出：
   mipmap-<dpi>/ic_launcher.png             旧版启动器图标（棕底）
   mipmap-<dpi>/ic_launcher_foreground.png  Adaptive 前景（透明底字标组合）
-背景色见 res/values/colors.xml（与 BROWN 一致）。
+背景色见 res/values/colors.xml（与 BG 一致）。
 
 依赖：Pillow。重新生成：python3 tools/make_icon.py
 """
@@ -16,7 +16,7 @@ import os
 from PIL import Image, ImageDraw, ImageFont
 
 S = 1024
-BROWN = (111, 78, 55, 255)     # #6F4E37 咖啡棕
+BG = (0, 0, 0, 255)            # #000000 纯黑底
 WHITE = (255, 255, 255, 255)
 
 G_TEXT = "G"
@@ -77,7 +77,7 @@ def draw_tracked(draw, x, y, text, font, fill, tracking):
 
 def render(with_background):
     """绘制 1024 基准图标；with_background=True 铺棕底，否则透明（adaptive 前景）。"""
-    img = Image.new("RGBA", (S, S), BROWN if with_background else (0, 0, 0, 0))
+    img = Image.new("RGBA", (S, S), BG if with_background else (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
     g_font = load_font(int(S * G_RATIO), bold=True)

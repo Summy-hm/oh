@@ -5,7 +5,7 @@ const { createRequire } = require('module');
 
 const ROOT = path.join(__dirname, '..');
 const WORK = path.join(ROOT, 'work');
-const VERSION = process.env.GAMEHUB_VERSION || '2.11.4';
+const VERSION = process.env.GAMEHUB_VERSION || '2.11.9';
 const VERSION_PARTS = VERSION.split('.').map((n) => Number.parseInt(n, 10) || 0);
 const WIN_VERSION = [VERSION_PARTS[0], VERSION_PARTS[1], VERSION_PARTS[2], VERSION_PARTS[3] || 0];
 

@@ -2667,6 +2667,7 @@
         '</div>' +
         '<div class="tabs-bar">' +
           '<a href="#/me?tab=games" class="' + (tab === 'games' ? 'active' : '') + '">我的作品</a>' +
+          '<a href="#/me?tab=pages" class="' + (tab === 'pages' ? 'active' : '') + '">Pages</a>' +
           '<a href="#/me?tab=favs" class="' + (tab === 'favs' ? 'active' : '') + '">我的收藏</a>' +
           '<a href="#/me?tab=stats" class="' + (tab === 'stats' ? 'active' : '') + '">数据看板</a>' +
           '<a href="#/me?tab=orgs" class="' + (tab === 'orgs' ? 'active' : '') + '">组织</a>' +
@@ -2686,6 +2687,8 @@
           '<div class="empty"><div class="icon">★</div><h3>还没有收藏</h3><p>在作品卡片上点星标就能收藏，作者更新时会通知你。</p><a class="btn btn-primary" href="#/browse">去逛逛</a></div>';
         const fan = document.querySelector('#statFav b');
         if (fan) fan.textContent = data.total;
+      } else if (tab === 'pages') {
+        await renderPages(box, me);
       } else if (tab === 'privacy') {
         await renderPrivacy(box);
       } else if (tab === 'orgs') {
@@ -2726,6 +2729,220 @@
       if (err.status === 401) return backToLogin('请先登录');
       page.innerHTML = '<div class="empty"><div class="icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
     }
+  }
+
+  /* ---------- 我的 · Pages 静态部署 ---------- */
+  function pagesBufToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(bin);
+  }
+
+  async function renderPages(box, me) {
+    box.innerHTML = '<div class="pane-card"><p class="hint">正在加载 Pages…</p></div>';
+    let cfg = { baseUrl: '', hasToken: false, canEdit: me.user.role === 'admin' };
+    let pages = [];
+    try {
+      const results = await Promise.all([api('/api/pages/config'), api('/api/pages')]);
+      cfg = results[0].config;
+      pages = results[1].pages || [];
+    } catch (err) {
+      box.innerHTML = '<div class="pane-card"><p class="hint">' + esc(err.message) + '</p></div>';
+      return;
+    }
+
+    const rows = pages.map((p) => {
+      const localAbs = location.origin + p.localUrl;
+      const pubOpen = p.remoteUrl
+        ? '<a class="mini" href="' + esc(p.remoteUrl) + '" target="_blank" rel="noopener">公网打开</a>' : '';
+      const pubCopy = p.remoteUrl
+        ? '<button class="mini" data-pg-copy="' + esc(p.remoteUrl) + '" type="button">复制公网</button>' : '';
+      const pubBtn = '<button class="mini" data-pg-pub="' + p.id + '" type="button">' +
+        (p.remote && p.remote.published ? '重新发布' : '发布到公网') + '</button>';
+      const srcText = p.source.type === 'repo'
+        ? '仓库 ' + esc(p.source.repoUrl || '') + (p.source.branch ? ' @' + esc(p.source.branch) : '')
+        : '本地上传';
+      return '<tr>' +
+        '<td><b>' + esc(p.title) + '</b><div class="hint" style="margin:3px 0 0;word-break:break-all">' +
+          srcText + ' · ' + p.fileCount + ' 文件 · ' + (p.bytes / 1024).toFixed(1) + 'KB · ' + esc(ago(p.updatedAt)) +
+        '</div></td>' +
+        '<td class="tok-acts" style="white-space:nowrap">' +
+          '<a class="mini" href="' + esc(p.localUrl) + '" target="_blank" rel="noopener">本机打开</a>' +
+          '<button class="mini" data-pg-copy="' + esc(localAbs) + '" type="button">复制本机</button>' +
+          pubOpen + pubCopy + pubBtn +
+          '<button class="mini danger" data-pg-del="' + p.id + '" type="button">删除</button>' +
+        '</td></tr>';
+    }).join('');
+
+    box.innerHTML =
+      '<div class="pane-card">' +
+        '<h3>部署新 Page</h3>' +
+        '<p class="hint">把含 <code>index.html</code> 的文件夹、多个网页文件，或公开 Gitee/GitHub 仓库部署成 ' +
+          '<code>/gameplay/用户名/ID/标题/</code> 链接。本机与同一 WiFi 可直接访问；配置公网发布后可一键同步到帽子云。</p>' +
+        '<div class="token-form"><input id="pgTitle" type="text" maxlength="60" placeholder="页面标题（会出现在链接里）" style="flex:1;min-width:240px" /></div>' +
+        '<div class="token-form" style="gap:8px">' +
+          '<button type="button" class="btn pg-src btn-primary" data-src="files">本地文件</button>' +
+          '<button type="button" class="btn pg-src btn-ghost" data-src="repo">公开仓库 URL</button>' +
+        '</div>' +
+        '<div id="pgFilesBox">' +
+          '<div class="token-form"><input id="pgFiles" type="file" multiple /></div>' +
+          '<div class="token-form"><input id="pgDir" type="file" webkitdirectory="" directory="" multiple />' +
+            '<span class="hint">或选择整个网站文件夹（保留子目录结构）</span></div>' +
+          '<p class="hint" id="pgPickInfo">未选择文件；根目录需有 index.html，可多选 html/js/css/图片等。</p>' +
+        '</div>' +
+        '<div id="pgRepoBox" style="display:none">' +
+          '<div class="token-form">' +
+            '<input id="pgRepo" type="text" placeholder="https://gitee.com/用户名/仓库 或 https://github.com/用户名/仓库" style="flex:1;min-width:260px" />' +
+            '<input id="pgBranch" type="text" placeholder="分支（可选）" style="width:160px" />' +
+          '</div>' +
+        '</div>' +
+        '<div class="token-form" style="margin-top:10px">' +
+          '<button class="btn btn-primary" id="pgDeploy" type="button">部署</button>' +
+          '<span id="pgStatus" class="hint"></span>' +
+        '</div>' +
+        '<p class="form-err" id="pgErr"></p>' +
+      '</div>' +
+
+      (cfg.canEdit
+        ? '<div class="pane-card">' +
+          '<h3>公网发布设置（帽子云）</h3>' +
+          '<p class="hint">公网接收端在帽子云环境变量配置 <code>PAGES_DEPLOY_TOKEN</code>，或直接在此保存。' +
+            '地址例如 <code>https://gamehub-10g3r3iy.maozi.io</code>；令牌只存服务端，不会回显。</p>' +
+          '<div class="token-form">' +
+            '<input id="pgBase" type="text" placeholder="公网服务地址" value="' + esc(cfg.baseUrl || '') + '" style="flex:1;min-width:240px" />' +
+            '<input id="pgToken" type="password" placeholder="' + (cfg.hasToken ? '已配置；留空不修改' : '部署令牌') + '" style="width:220px" />' +
+            '<button class="btn btn-ghost" id="pgCfgSave" type="button">保存</button>' +
+          '</div><p class="form-err" id="pgCfgErr"></p>' +
+        '</div>'
+        : '<div class="pane-card"><p class="hint">公网发布目标由管理员配置；需要发布时联系管理员。</p></div>') +
+
+      '<div class="pane-card"><h3>我的 Pages</h3>' +
+        (pages.length
+          ? '<div class="table-wrap"><table class="data"><thead><tr><th>页面</th><th>链接与操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
+          : '<p class="hint">还没有部署页面。</p>') +
+      '</div>';
+
+    let src = 'files';
+    const fileMap = {};
+    box.querySelectorAll('.pg-src').forEach((b) => {
+      b.addEventListener('click', () => {
+        src = b.dataset.src;
+        box.querySelectorAll('.pg-src').forEach((x) => {
+          const on = x.dataset.src === src;
+          x.classList.toggle('btn-primary', on);
+          x.classList.toggle('btn-ghost', !on);
+        });
+        $('pgFilesBox').style.display = src === 'files' ? '' : 'none';
+        $('pgRepoBox').style.display = src === 'repo' ? '' : 'none';
+      });
+    });
+
+    const ingest = async (list) => {
+      let total = 0;
+      for (const f of list) {
+        const rel = f.webkitRelativePath || f.name;
+        const buf = await f.arrayBuffer();
+        total += buf.byteLength;
+        if (total > 45 * 1024 * 1024) throw new Error('文件总大小超过 45MB');
+        fileMap[rel] = pagesBufToBase64(buf);
+      }
+      $('pgPickInfo').textContent = '已选择 ' + Object.keys(fileMap).length +
+        ' 个文件（约 ' + (total / 1024).toFixed(1) + 'KB）';
+    };
+    $('pgFiles').addEventListener('change', (e) => {
+      ingest(e.target.files).catch((err) => { $('pgErr').textContent = err.message; });
+    });
+    $('pgDir').addEventListener('change', (e) => {
+      ingest(e.target.files).catch((err) => { $('pgErr').textContent = err.message; });
+    });
+
+    $('pgDeploy').addEventListener('click', async () => {
+      const err = $('pgErr');
+      const st = $('pgStatus');
+      err.textContent = '';
+      const title = $('pgTitle').value.trim();
+      if (!title) { err.textContent = '请填写标题'; return; }
+      const btn = $('pgDeploy');
+      btn.disabled = true;
+      btn.textContent = '部署中…';
+      try {
+        const body = { title };
+        if (src === 'repo') {
+          body.source = 'repo';
+          body.repoUrl = $('pgRepo').value.trim();
+          body.branch = $('pgBranch').value.trim();
+          if (!body.repoUrl) throw new Error('请填写仓库 URL');
+          st.textContent = '正在下载并解压仓库…';
+        } else {
+          if (!Object.keys(fileMap).length) throw new Error('请先选择文件或文件夹');
+          body.files = fileMap;
+          st.textContent = '正在上传文件…';
+        }
+        await api('/api/pages', { method: 'POST', body });
+        toast('Page 已部署');
+        await renderPages(box, me);
+      } catch (e) {
+        err.textContent = e.message || '部署失败';
+        st.textContent = '';
+        btn.disabled = false;
+        btn.textContent = '部署';
+      }
+    });
+
+    if (cfg.canEdit) {
+      $('pgCfgSave').addEventListener('click', async () => {
+        const err = $('pgCfgErr');
+        err.textContent = '';
+        try {
+          await api('/api/pages/config', {
+            method: 'PUT',
+            body: { baseUrl: $('pgBase').value.trim(), token: $('pgToken').value }
+          });
+          toast('发布设置已保存');
+          await renderPages(box, me);
+        } catch (e) { err.textContent = e.message; }
+      });
+    }
+
+    box.querySelectorAll('[data-pg-copy]').forEach((b) => {
+      b.addEventListener('click', () => copyText(b.dataset.pgCopy));
+    });
+    box.querySelectorAll('[data-pg-del]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!confirm('删除这个 Page？本机文件与链接会失效（已发布到公网的副本需另行处理）。')) return;
+        try {
+          await api('/api/pages/' + b.dataset.pgDel, { method: 'DELETE' });
+          toast('已删除');
+          renderPages(box, me);
+        } catch (e) { toast(e.message, 'err'); }
+      });
+    });
+    box.querySelectorAll('[data-pg-pub]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const id = b.dataset.pgPub;
+        b.disabled = true;
+        b.textContent = '发布中…';
+        try {
+          const r = await api('/api/pages/' + id + '/publish', { method: 'POST' });
+          if (r.page && r.page.remoteUrl) copyText(r.page.remoteUrl);
+          toast('已发布到公网，链接已复制');
+          renderPages(box, me);
+        } catch (e) {
+          b.disabled = false;
+          b.textContent = '发布到公网';
+          if (e.data && e.data.code === 'NEED_PUBLISH_CONFIG') {
+            toast('请先填写公网发布设置', 'err');
+            const el = $('pgBase');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          } else {
+            toast(e.message, 'err');
+          }
+        }
+      });
+    });
   }
 
   /* ---------- 隐私：访问令牌 / 修复代码 ---------- */

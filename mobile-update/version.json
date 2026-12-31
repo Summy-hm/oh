@@ -1,7 +1,7 @@
 {
-  "version": "2.11.8",
+  "version": "2.11.9",
   "package": "gamehub-package.json",
-  "sha256": "8e628bedd5cd34a55be8752256486c69d3d2022d2ad205045e56d761f35a26f3",
-  "notes": "按 ID 查本机文件：命中直接返回，未命中直接 404，不跳域名/不回退远程",
-  "publishedAt": "2026-12-30T13:30:31Z"
+  "sha256": "2da03e12790460e4da8dd28eb6158e348e902d5a8d0a346ba4770afc0702a1e3",
+  "notes": "新增 Pages：我的页可部署本地文件/文件夹或公开仓库，生成 /gameplay 链接并支持一键发布到公网；上传文件统一为 /gamehub 路径",
+  "publishedAt": "2026-12-31T11:08:05Z"
 }

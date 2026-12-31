@@ -5,7 +5,7 @@ import os
 from PIL import Image, ImageDraw, ImageFont
 
 S = 1024
-BROWN = (111, 78, 55, 255)
+BG = (0, 0, 0, 255)            # #000000 纯黑底
 WHITE = (255, 255, 255, 255)
 G_TEXT = "G"
 SUB_TEXT = "Game hub"
@@ -53,7 +53,7 @@ def draw_tracked(d, x, y, text, f, fill, tracking):
 
 
 def render():
-    img = Image.new("RGBA", (S, S), BROWN)
+    img = Image.new("RGBA", (S, S), BG)
     d = ImageDraw.Draw(img)
     gf = font(int(S * G_RATIO), True)
     sf = font(int(S * SUB_RATIO), False)
