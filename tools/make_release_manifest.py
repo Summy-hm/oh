@@ -123,7 +123,7 @@ def main() -> int:
     lines.append(f"  exeNode: {args.exe_node}")
     lines.append("  exePackaging: Node SEA + postject + resedit (build-exe.sh)")
     lines.append(f"  apkNode: {args.apk_node}")
-    lines.append("  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2, arm64-v8a")
+    lines.append("  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2, arm64-v8a/armeabi-v7a/x86_64")
     lines.append("")
     lines.append("signing:")
     lines.append(f"  exe: {args.signing_exe}")

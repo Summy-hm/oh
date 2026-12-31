@@ -25,9 +25,24 @@ DEST="$HERE/app/libnode"
 CACHE="${GAMEHUB_CACHE_DIR:-$HERE/.cache}"
 ZIP="$CACHE/$ASSET"
 
-if [ -f "$DEST/bin/arm64-v8a/libnode.so" ] && [ "${GAMEHUB_FORCE_FETCH:-0}" != "1" ]; then
-  echo ">> 已存在 $DEST/bin/arm64-v8a/libnode.so，跳过下载（GAMEHUB_FORCE_FETCH=1 可强制刷新）"
-  exit 0
+# nodejs-mobile 官方 android 包内提供的全部 ABI
+ABIS="arm64-v8a armeabi-v7a x86_64"
+
+missing_abi() {
+  local abi
+  for abi in $ABIS; do
+    [ -f "$DEST/bin/$abi/libnode.so" ] || { echo "$abi"; return 0; }
+  done
+  return 1
+}
+
+if [ "${GAMEHUB_FORCE_FETCH:-0}" != "1" ]; then
+  miss="$(missing_abi || true)"
+  if [ -z "$miss" ]; then
+    echo ">> 已存在全部 ABI（$ABIS），跳过下载（GAMEHUB_FORCE_FETCH=1 可强制刷新）"
+    exit 0
+  fi
+  echo ">> 缺少 ABI：$miss，将重新下载/补全"
 fi
 
 mkdir -p "$CACHE"
@@ -52,10 +67,12 @@ with zipfile.ZipFile(zip_path) as z:
     z.extractall(dest)
 PY
 
-if [ ! -f "$DEST/bin/arm64-v8a/libnode.so" ]; then
-  echo "解压后未找到 bin/arm64-v8a/libnode.so，压缩包结构可能已变化" >&2
-  exit 1
-fi
+for abi in $ABIS; do
+  if [ ! -f "$DEST/bin/$abi/libnode.so" ]; then
+    echo "解压后未找到 bin/$abi/libnode.so，压缩包结构可能已变化" >&2
+    exit 1
+  fi
+done
 if [ ! -d "$DEST/include/node" ]; then
   echo "警告：未找到 include/node 头文件目录，JNI 编译可能失败" >&2
 fi
