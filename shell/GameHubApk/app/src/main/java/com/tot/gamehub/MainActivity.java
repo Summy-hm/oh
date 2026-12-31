@@ -26,6 +26,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 
@@ -35,10 +36,11 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.12.0";
+    private static final String BUILTIN_VERSION = "2.12.1";
 
     private File appDir;
     private File dataDir;
+    private File stdioLog;
 
     private WebView web;
     private TextView statusText;
@@ -63,6 +65,9 @@ public class MainActivity extends Activity {
         CrashReporter.markRunning(this);
 
         setupEnvironment();
+        setupNodeLogging();
+        blog("onCreate safeMode=" + safeMode + " abnormalExit=" + abnormalExit
+                + " DATA_DIR=" + dataDir.getAbsolutePath());
         buildUi();
 
         if (safeMode) {
@@ -83,6 +88,30 @@ public class MainActivity extends Activity {
 
         // 独立线程探测端口，通了再让 WebView 加载
         new Thread(this::waitForPortAndLoad, "port-waiter").start();
+    }
+
+    /** 把 Node 的 stdout/stderr 重定向到 data/node-stdio.log；
+     *  node::Start 打开脚本失败、链接/abort 等信息都会落盘（早于 JS 自身日志）。 */
+    private void setupNodeLogging() {
+        try {
+            stdioLog = new File(dataDir, "node-stdio.log");
+            CrashReporter.append(stdioLog,
+                    "\n===== stdio session " + new java.util.Date() + " =====\n");
+            FileOutputStream fos = new FileOutputStream(stdioLog, true);
+            android.system.Os.dup2(fos.getFD(), 1);
+            android.system.Os.dup2(fos.getFD(), 2);
+        } catch (Throwable t) {
+            CrashReporter.append(CrashReporter.javaLog(this),
+                    "stdio redirect failed: " + t + "\n");
+        }
+    }
+
+    /** 原生启动链路日志（不依赖 Node/JS），写入 data/bootstrap.log。 */
+    private void blog(String msg) {
+        try {
+            CrashReporter.append(new File(dataDir, "bootstrap.log"),
+                    "[" + new java.util.Date() + "] " + msg + "\n");
+        } catch (Throwable ignored) {}
     }
 
     /** 把数据/端口等通过环境变量传给 server.js。 */
@@ -108,13 +137,23 @@ public class MainActivity extends Activity {
                     }), safeMode);
 
             File serverJs = new File(appDir, "server.js");
+            blog("codeDir=" + appDir.getAbsolutePath()
+                    + " serverJs=" + serverJs.getAbsolutePath()
+                    + " exists=" + serverJs.exists()
+                    + " length=" + serverJs.length()
+                    + " canRead=" + serverJs.canRead()
+                    + " DATA_DIR=" + System.getenv("DATA_DIR"));
+
+            blog("node::Start enter");
             int code = NodeBridge.startNodeWithArguments(
                     new String[]{"node", serverJs.getAbsolutePath()});
+            blog("node::Start returned code=" + code);
 
             runOnUiThread(() -> showRecovery(
                     "本地服务已退出（退出码 " + code + "）。\n"
                             + "可先尝试“安全模式重启”；若反复出现，请“复制诊断信息”反馈。"));
         } catch (Throwable t) {
+            blog("bootstrap throw: " + android.util.Log.getStackTraceString(t));
             CrashReporter.append(CrashReporter.javaLog(this),
                     "[bootstrap] " + android.util.Log.getStackTraceString(t) + "\n");
             runOnUiThread(() -> showRecovery("启动失败：" + t
@@ -136,6 +175,7 @@ public class MainActivity extends Activity {
         }
 
         final boolean ready = up;
+        blog(ready ? "port 3000 ready, loading webview" : "port wait timeout");
         runOnUiThread(() -> {
             if (recoveryShown) return; // 启动线程已报告致命错误
             if (ready) {

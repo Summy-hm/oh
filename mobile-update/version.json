@@ -1,7 +1,7 @@
 {
-  "version": "2.12.0",
+  "version": "2.12.1",
   "package": "gamehub-package.json",
-  "sha256": "996a35c5b13a2c5d330e0c7f5b61acc3d627d16f3d502c01e3709714dabc9fad",
-  "notes": "修复覆盖安装后首页加载完闪退：新增崩溃诊断与安全模式重启、网页渲染进程崩溃恢复、损坏热更目录自动回退内置版本。",
-  "publishedAt": "2026-12-31T12:35:45Z"
+  "sha256": "38bc4e0a5a0715cfef73a4d270a9ef06e40d2cd5a100387eb08a5197a8b5790f",
+  "notes": "诊断增强：记录 Node 标准输出/错误与原生启动链路，便于定位部分机型启动即退出。",
+  "publishedAt": "2026-12-31T12:49:54Z"
 }

@@ -1,0 +1,40 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.1
+androidVersionCode: 9
+exeShellVersion: 2.11.9 (未重打；启动后热更到最新业务版)
+hotUpdateChannelVersion: 2.12.1
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.1.apk
+    bytes: 65850018
+    sha256: 1f86e7566525d355fd441c509758dbaaed686092b893e181e40d8d050f22a030
+    versionCode: 9
+    abis: arm64-v8a, armeabi-v7a, x86_64
+    minSdk: 24 (Android 7.0)
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+toolchain:
+  apkNode: v18.20.4 (nodejs-mobile)
+  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2
+  exeNode: v22.24.0 (官方 win-x64), Node SEA + postject + resedit
+
+signing:
+  apk: debug-signed (与 v2.11.9 code7 / v2.12.0 code8 同一 debug 证书，可覆盖安装)
+  exe: unsigned (Authenticode；SignPath 开源申请已提交，等待审核)
+
+notes: |
+  v2.12.1 (versionCode 9) 诊断增强，用于定位个别机型（如华为 Android 12）
+  Node 在执行 server.js 前退出的问题：
+  1. 启动 Node 前把进程 stdout/stderr 重定向到 data/node-stdio.log，
+     脚本打开失败、链接器/abort 信息均可保留；
+  2. 新增 data/bootstrap.log：代码目录、server.js 大小/可读性、DATA_DIR、
+     node::Start 进入与返回码、启动异常堆栈、端口探测结果；
+  3. “复制诊断信息”一并带出 node-stdio.log 与 bootstrap.log；
+  4. 沿用 code8 的渲染进程恢复、安全模式、热更完整性自愈与内置版本对齐。
+  业务/热更版本统一为 2.12.1。Windows EXE 壳仍为 v2.11.9，热更到最新业务版。
