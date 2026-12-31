@@ -53,7 +53,7 @@ def main() -> int:
     ap.add_argument("--apk", help="APK 文件路径")
     ap.add_argument("--exe", help="EXE 文件路径")
     ap.add_argument("--update-version", default="", help="当前热更业务版本，例如 2.11.8")
-    ap.add_argument("--android-version-code", default="5")
+    ap.add_argument("--android-version-code", default="6")
     ap.add_argument("--exe-node", default="v22.24.0 (官方 win-x64)")
     ap.add_argument("--apk-node", default="v18.20.4 (nodejs-mobile)")
     ap.add_argument("--commit", default="", help="源码快照 commit；默认取仓库 HEAD")

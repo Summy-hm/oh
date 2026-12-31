@@ -13,7 +13,7 @@ on:
       version:
         description: "壳版本号（用于产物文件名与 PE 版本）"
         required: false
-        default: "2.11.4"
+        default: "2.11.9"
   push:
     tags:
       - "shell-v*"
@@ -38,7 +38,7 @@ jobs:
             V="${GITHUB_REF#refs/tags/shell-v}"
             REL="true"
           fi
-          [ -z "$V" ] && V="2.11.4"
+          [ -z "$V" ] && V="2.11.9"
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "release=$REL" >> "$GITHUB_OUTPUT"
           echo "壳版本: $V ; 是否发布 Release: $REL"
@@ -85,12 +85,43 @@ jobs:
           V="${{ needs.resolve.outputs.version }}"
           mkdir -p out
           cp "shell/GameHubExe/dist/Gamehub_v${V}.exe" "out/Gamehub_v${V}.exe"
-          sha256sum "out/Gamehub_v${V}.exe" > "out/Gamehub_v${V}.exe.sha256"
 
-      # SignPath 接入位置（申请通过后取消注释并配置 vars/secrets，见 docs/SIGNPATH.md）：
-      # 1) 先 upload-artifact 未签名 EXE；
-      # 2) 用 signpath/github-action-submit-signing-request 签名并下载到 signed/；
-      # 3) 用 signed/ 内文件替换 out/ 后再计算 SHA256 并上传最终 artifact。
+      # ---- SignPath Authenticode 签名（仅在配置 SIGNPATH_ENABLED=true 时执行）----
+      - name: 上传未签名 EXE 供 SignPath
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        id: sp-exe-upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-exe-unsigned-${{ needs.resolve.outputs.version }}
+          path: out/Gamehub_v*.exe
+          if-no-files-found: error
+
+      - name: 提交 SignPath 签名请求（EXE）
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && vars.SIGNPATH_RELEASE_POLICY_SLUG || vars.SIGNPATH_TEST_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_EXE_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.sp-exe-upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-exe
+
+      - name: 用签名后的 EXE 替换未签名产物
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        run: |
+          set -euo pipefail
+          f="$(find signed-exe -name 'Gamehub_v*.exe' -type f | head -1)"
+          [ -n "$f" ] || { echo "::error::SignPath 输出中未找到签名 EXE"; exit 1; }
+          cp "$f" "out/Gamehub_v${{ needs.resolve.outputs.version }}.exe"
+
+      - name: 计算 EXE 校验值
+        run: |
+          set -euo pipefail
+          V="${{ needs.resolve.outputs.version }}"
+          (cd out && sha256sum "Gamehub_v${V}.exe" > "Gamehub_v${V}.exe.sha256")
 
       - uses: actions/upload-artifact@v4
         with:
@@ -149,7 +180,44 @@ jobs:
           mkdir -p out
           cp shell/GameHubApk/app/build/outputs/apk/debug/app-debug.apk \
              "out/Gamehub_v${V}.apk"
-          sha256sum "out/Gamehub_v${V}.apk" > "out/Gamehub_v${V}.apk.sha256"
+
+      # ---- SignPath APK 签名（仅在配置 SIGNPATH_ENABLED=true 时执行）----
+      # 使用 APK artifact configuration（<apk-file> + <create-apk-signature>，v2/v3）。
+      - name: 上传未签名 APK 供 SignPath
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        id: sp-apk-upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: signpath-apk-unsigned-${{ needs.resolve.outputs.version }}
+          path: out/Gamehub_v*.apk
+          if-no-files-found: error
+
+      - name: 提交 SignPath 签名请求（APK）
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && vars.SIGNPATH_RELEASE_POLICY_SLUG || vars.SIGNPATH_TEST_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APK_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.sp-apk-upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-apk
+
+      - name: 用签名后的 APK 替换未签名产物
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        run: |
+          set -euo pipefail
+          f="$(find signed-apk -name 'Gamehub_v*.apk' -type f | head -1)"
+          [ -n "$f" ] || { echo "::error::SignPath 输出中未找到签名 APK"; exit 1; }
+          cp "$f" "out/Gamehub_v${{ needs.resolve.outputs.version }}.apk"
+
+      - name: 计算 APK 校验值
+        run: |
+          set -euo pipefail
+          V="${{ needs.resolve.outputs.version }}"
+          (cd out && sha256sum "Gamehub_v${V}.apk" > "Gamehub_v${V}.apk.sha256")
 
       - uses: actions/upload-artifact@v4
         with:
@@ -180,7 +248,11 @@ jobs:
             --exe "$EXE" \
             --apk "$APK" \
             --commit "$GITHUB_SHA" \
-            --note "由 GitHub Actions 从 tag shell-v${V} 自动构建；EXE 暂未代码签名，APK 为 debug 签名。" \
+            --update-version "$V" \
+            --android-version-code "6" \
+            --signing-exe "${{ vars.SIGNPATH_ENABLED == 'true' && 'SignPath Foundation Authenticode (signed in CI)' || 'unsigned (Authenticode; SignPath not enabled)' }}" \
+            --signing-apk "${{ vars.SIGNPATH_ENABLED == 'true' && 'SignPath Foundation APK signature (signed in CI)' || 'debug-signed (release keystore/SignPath not enabled)' }}" \
+            --note "由 GitHub Actions 从 tag shell-v${V} 自动构建；签名状态以 signing 段为准。" \
             --out-dir release-meta
           cp release-meta/SHA256SUMS.txt dist/SHA256SUMS.txt
           cp release-meta/BUILD-INFO.txt dist/BUILD-INFO.txt
@@ -195,9 +267,8 @@ jobs:
 
             由 CI 从对应 tag 自动构建。业务代码可通过应用内热更更新，无需重下壳。
 
-            - 安装后如遇 Windows SmartScreen：更多信息 → 仍要运行（签名申请中）。
+            - 签名状态与工具链见 `BUILD-INFO.txt`；未签名版本如遇 SmartScreen：更多信息 → 仍要运行。
             - 校验下载完整性：`sha256sum -c SHA256SUMS.txt`。
-            - 构建来源与工具链见 `BUILD-INFO.txt`。
           files: |
             dist/**/Gamehub_v*.exe
             dist/**/Gamehub_v*.apk
