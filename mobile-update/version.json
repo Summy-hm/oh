@@ -1,7 +1,7 @@
 {
-  "version": "2.12.2",
+  "version": "2.12.3",
   "package": "gamehub-package.json",
-  "sha256": "ca378961bd0ea0b099e4d7dbe01d8ae36a28ef8201ad8649de0724b2aad093f6",
-  "notes": "修复部分机型 Node 引导期 native 崩溃：大栈线程、WebView 延迟创建、native 回溯落盘与 JS 极早启动标记。",
-  "publishedAt": "2026-12-31T13:48:17Z"
+  "sha256": "52e55ee96d911c40257c8db648bff58435253acd7b1c3abf21e0fe064e3fb61b",
+  "notes": "兼容性修复：targetSdk 降至27，规避部分华为机型 HWUI 渲染线程 destroyed-mutex 被 bionic 直接中止。",
+  "publishedAt": "2026-12-31T14:38:36Z"
 }

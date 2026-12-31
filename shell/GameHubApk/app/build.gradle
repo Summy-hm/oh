@@ -7,10 +7,15 @@ android {
     defaultConfig {
         applicationId "com.tot.gamehub"
         minSdk 24
-        targetSdk 33
-        // versionCode 10：v2.12.2 大栈 Node 线程、WebView 延迟创建、native 回溯落盘
-        versionCode 10
-        versionName "2.12.2"
+        // 保持 compileSdk 33，但 targetSdk 降到 27：
+        // bionic 对“destroyed mutex”的 FORTIFY 致命检查仅对 targetSdk>=28 开启。
+        // 华为 Android12 的 HWUI 渲染线程存在已销毁递归锁竞争，高 targetSdk 会直接
+        // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
+        // 本应用自分发、不上架，无高 targetSdk 合规强制。
+        targetSdk 27
+        // versionCode 11：v2.12.3 降 targetSdk 规避 HWUI/bionic destroyed-mutex 中止
+        versionCode 11
+        versionName "2.12.3"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板

@@ -1,0 +1,47 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.3
+androidVersionCode: 11
+androidTargetSdk: 27 (compileSdk 33, minSdk 24)
+exeShellVersion: 2.11.9 (未重打；启动后热更到最新业务版)
+hotUpdateChannelVersion: 2.12.3
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.3.apk
+    bytes: 65895054
+    sha256: ebb83a3cda91703e01a97a1b0be33505f524b6eea42c926e105f57148f39630c
+    versionCode: 11
+    targetSdk: 27
+    abis: arm64-v8a, armeabi-v7a, x86_64
+    minSdk: 24 (Android 7.0)
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+toolchain:
+  apkNode: v18.20.4 (nodejs-mobile)
+  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2
+
+signing:
+  apk: debug-signed (与 code7/8/9/10 同一证书，可覆盖安装)
+  exe: unsigned (SignPath 开源申请审核中)
+
+root-cause (code10 native backtrace):
+  崩溃不在 Node。信号由 HWUI 渲染线程触发：
+  pthread_mutex_lock -> /system/lib64/libc++.so recursive_mutex::lock
+  -> /system/lib64/libhwui.so 重复帧 -> abort；时间上早于 node::Start。
+  bionic 仅对 targetSdk>=28 把“lock 已销毁 mutex”作为 FORTIFY 致命错误，
+  targetSdk 27 下降级为 EBUSY，避免系统/厂商渲染层竞争直接杀死整个进程。
+  本应用自分发，无应用商店高 targetSdk 强制要求。
+
+notes: |
+  v2.12.3 (code11)：
+  1. targetSdkVersion 33 -> 27（compileSdk 仍 33），关闭高版本 bionic
+     destroyed-mutex 致命中止，规避华为 Android12 HWUI 渲染线程兼容崩溃；
+  2. 保留 code10 的 8MiB Node 栈、WebView 懒创建、native 回溯、js-entry 标记；
+  3. 保留安全模式、渲染进程恢复、热更完整性自愈与一键诊断。
+  若仍有 SIGSEGV（signal 11）而非 FORTIFY abort，下一步对 MainActivity
+  改用软件渲染（hardwareAccelerated=false）或进一步简化启动视图。
