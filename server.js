@@ -1,4 +1,8 @@
 'use strict';
+// 极早启动轨迹：只要 Node 开始执行本文件就会写入，用于区分“脚本/native 引导失败”
+// 与“require 或业务阶段失败”。此时 DATA_DIR 环境变量已由壳设置。
+try { require('fs').appendFileSync((process.env.DATA_DIR || '.') + '/boot.log',
+  '[' + new Date().toISOString() + '] js-entry top ' + process.version + '\n'); } catch (e) {}
 /**
  * GameHub v2 —— 游戏发布平台（零第三方依赖）
  * 新增：多维度排序/搜索/标签/状态、收藏/点赞/关注/通知、作者主页、

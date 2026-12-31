@@ -20,4 +20,7 @@ public final class NodeBridge {
     private NodeBridge() {}
 
     public static native int startNodeWithArguments(String[] arguments);
+
+    /** 安装 native 致命信号回溯落盘到 <dir>/native-crash.log。 */
+    public static native void installNativeCrashLogger(String dir);
 }

@@ -218,6 +218,8 @@ final class CrashReporter {
             sb.append(tail(new File(dataDir, "bootstrap.log")));
             sb.append("\n----- node-stdio.log -----\n");
             sb.append(tail(new File(dataDir, "node-stdio.log")));
+            sb.append("\n----- native-crash.log -----\n");
+            sb.append(tail(new File(dataDir, "native-crash.log")));
         }
         sb.append("\n===========================\n");
         return sb.toString();

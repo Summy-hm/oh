@@ -1,7 +1,7 @@
 {
-  "version": "2.12.1",
+  "version": "2.12.2",
   "package": "gamehub-package.json",
-  "sha256": "38bc4e0a5a0715cfef73a4d270a9ef06e40d2cd5a100387eb08a5197a8b5790f",
-  "notes": "诊断增强：记录 Node 标准输出/错误与原生启动链路，便于定位部分机型启动即退出。",
-  "publishedAt": "2026-12-31T12:49:54Z"
+  "sha256": "ca378961bd0ea0b099e4d7dbe01d8ae36a28ef8201ad8649de0724b2aad093f6",
+  "notes": "修复部分机型 Node 引导期 native 崩溃：大栈线程、WebView 延迟创建、native 回溯落盘与 JS 极早启动标记。",
+  "publishedAt": "2026-12-31T13:48:17Z"
 }

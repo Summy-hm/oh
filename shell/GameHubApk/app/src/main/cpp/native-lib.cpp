@@ -1,7 +1,104 @@
 #include <jni.h>
 #include <cstring>
 #include <cstdlib>
+#include <cstdio>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
+#include <unwind.h>
+#include <dlfcn.h>
+#include <cstdint>
 #include "node.h"
+
+// native 致命信号（如 bionic FORTIFY 的 SIGABRT）时，把回溯直接落盘，
+// 不依赖 logcat / adb，用户可通过“复制诊断信息”回传。
+// 不使用 <execinfo.h> 的 backtrace（那是 API 33+），改用 _Unwind + dladdr。
+static char g_crash_path[512] = {0};
+
+struct GhTraceState {
+    int fd;
+    int count;
+};
+
+static _Unwind_Reason_Code gh_unwind_cb(struct _Unwind_Context *ctx, void *arg) {
+    auto *st = static_cast<GhTraceState *>(arg);
+    if (st == nullptr || st->count >= 48) return _URC_END_OF_STACK;
+
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc != 0) {
+        char line[320];
+        Dl_info info;
+        std::memset(&info, 0, sizeof(info));
+        if (dladdr(reinterpret_cast<void *>(pc), &info) != 0 && info.dli_fname != nullptr) {
+            uintptr_t base = reinterpret_cast<uintptr_t>(info.dli_fbase);
+            uintptr_t fileOff = pc - base;
+            const char *sym = info.dli_sname != nullptr ? info.dli_sname : "?";
+            long symOff = info.dli_saddr != nullptr
+                    ? static_cast<long>(pc - reinterpret_cast<uintptr_t>(info.dli_saddr))
+                    : -1;
+            int n = std::snprintf(line, sizeof(line),
+                    "#%02d %s!%s+0x%lx (fileoff=0x%lx pc=%p)\n",
+                    st->count, info.dli_fname, sym,
+                    static_cast<unsigned long>(symOff),
+                    static_cast<unsigned long>(fileOff),
+                    reinterpret_cast<void *>(pc));
+            if (n > 0) write(st->fd, line, static_cast<size_t>(n) < sizeof(line) ? n : sizeof(line) - 1);
+        } else {
+            int n = std::snprintf(line, sizeof(line), "#%02d pc=%p\n",
+                    st->count, reinterpret_cast<void *>(pc));
+            if (n > 0) write(st->fd, line, static_cast<size_t>(n) < sizeof(line) ? n : sizeof(line) - 1);
+        }
+        st->count++;
+    }
+    return _URC_NO_REASON;
+}
+
+static void gh_dump_trace(int fd) {
+    GhTraceState st{fd, 0};
+    _Unwind_Backtrace(gh_unwind_cb, &st);
+}
+
+static void gh_crash_handler(int sig, siginfo_t * /*info*/, void * /*ctx*/) {
+    int fd = -1;
+    if (g_crash_path[0] != '\0') {
+        fd = open(g_crash_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    }
+    if (fd >= 0) {
+        const char banner[] = "\n===== native fatal signal =====\n";
+        write(fd, banner, sizeof(banner) - 1);
+        gh_dump_trace(fd);
+        const char end[] = "===== end backtrace =====\n";
+        write(fd, end, sizeof(end) - 1);
+        close(fd);
+    }
+    // 恢复默认处置并重新发信号，保留系统 tombstone / 崩溃弹窗行为。
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    sigaction(sig, &sa, nullptr);
+    raise(sig);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_tot_gamehub_NodeBridge_installNativeCrashLogger(
+        JNIEnv *env, jclass /*clazz*/, jstring dir) {
+    if (dir == nullptr) return;
+    const char *p = env->GetStringUTFChars(dir, nullptr);
+    if (p != nullptr) {
+        std::snprintf(g_crash_path, sizeof(g_crash_path), "%s/native-crash.log", p);
+        env->ReleaseStringUTFChars(dir, p);
+    }
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = gh_crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+}
 
 // 把 Java String[] 转成连续内存的 char* argv，调用 node::Start。
 // 对应 Java 类：com.tot.gamehub.NodeBridge

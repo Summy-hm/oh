@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.12.1";
+    private static final String BUILTIN_VERSION = "2.12.2";
 
     private File appDir;
     private File dataDir;
@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
     private TextView loadingText;
     private LinearLayout recoveryRow;
     private FrameLayout loadingLayer;
+    private FrameLayout contentHolder;
     private boolean pageLoaded = false;
     private boolean recoveryShown = false;
 
@@ -83,8 +84,13 @@ public class MainActivity extends Activity {
             if (recoveryRow != null) recoveryRow.setVisibility(View.VISIBLE);
         }
 
-        // 后台：热更新选版/释放代码 -> 启动 Node（node::Start 阻塞在该线程）
-        new Thread(() -> bootstrapAndStartNode(safeMode), "node-bootstrap").start();
+        // 后台：热更新选版/释放代码 -> 启动 Node（node::Start 阻塞在该线程）。
+        // V8/node 引导调用栈较深，显式给 8MiB 栈，避免部分机型默认线程栈偏小
+        // 造成栈越界踩踏互斥锁（表现为 FORTIFY destroyed mutex 后 SIGABRT）。
+        Thread nodeThread = new Thread(null,
+                () -> bootstrapAndStartNode(safeMode),
+                "node-bootstrap", 8L * 1024 * 1024);
+        nodeThread.start();
 
         // 独立线程探测端口，通了再让 WebView 加载
         new Thread(this::waitForPortAndLoad, "port-waiter").start();
@@ -144,7 +150,12 @@ public class MainActivity extends Activity {
                     + " canRead=" + serverJs.canRead()
                     + " DATA_DIR=" + System.getenv("DATA_DIR"));
 
-            blog("node::Start enter");
+            try {
+                NodeBridge.installNativeCrashLogger(dataDir.getAbsolutePath());
+            } catch (Throwable t) {
+                blog("installNativeCrashLogger failed: " + t);
+            }
+            blog("node::Start enter (8MiB stack)");
             int code = NodeBridge.startNodeWithArguments(
                     new String[]{"node", serverJs.getAbsolutePath()});
             blog("node::Start returned code=" + code);
@@ -179,11 +190,14 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (recoveryShown) return; // 启动线程已报告致命错误
             if (ready) {
+                if (web == null) createAndAttachWebView();
                 pageLoaded = true;
                 if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                web.setVisibility(View.VISIBLE);
-                updateAddressBar(true);
-                web.loadUrl("http://127.0.0.1:" + PORT + "/");
+                if (web != null) {
+                    web.setVisibility(View.VISIBLE);
+                    updateAddressBar(true);
+                    web.loadUrl("http://127.0.0.1:" + PORT + "/");
+                }
             } else {
                 showRecovery("服务启动超时。\n可尝试“安全模式重启”，或“复制诊断信息”反馈。");
             }
@@ -254,77 +268,9 @@ public class MainActivity extends Activity {
         });
         bar.addView(reload);
 
-        // 内容层：WebView + 加载遮罩
+        // 内容层：加载遮罩；WebView 延迟到本地端口就绪后再创建。
         FrameLayout content = new FrameLayout(this);
-
-        web = new WebView(this);
-        web.setVisibility(View.GONE);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setDatabaseEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        s.setCacheMode(WebSettings.LOAD_DEFAULT);
-        s.setAllowContentAccess(true);
-        WebView.setWebContentsDebuggingEnabled(true);
-        web.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                // Android 8+：网页渲染进程崩溃/被系统回收时，默认会直接让整个 App 闪退。
-                // 这里吞掉该回调并给出恢复层，避免“首页加载完直接回桌面”。
-                boolean crashed = false;
-                try { crashed = detail != null && detail.didCrash(); } catch (Throwable ignored) {}
-                CrashReporter.append(CrashReporter.javaLog(MainActivity.this),
-                        "[webview] render process gone, didCrash=" + crashed + "\n");
-                final String goneMsg = "网页渲染进程" + (crashed ? "崩溃" : "被系统回收")
-                        + "。\n这通常与覆盖安装后的缓存或显存占用有关，"
-                        + "建议点“安全模式重启”；也可复制诊断信息反馈。";
-                runOnUiThread(() -> {
-                    try {
-                        if (web != null) {
-                            ((ViewGroup) web.getParent()).removeView(web);
-                            web.destroy();
-                        }
-                    } catch (Throwable ignored) {}
-                    web = null;
-                    showRecovery(goneMsg);
-                });
-                return true; // 已由宿主处理，系统不再杀进程
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView view,
-                                             ValueCallback<Uri[]> callback,
-                                             FileChooserParams params) {
-                if (filePathCallback != null) {
-                    filePathCallback.onReceiveValue(null);
-                }
-                filePathCallback = callback;
-
-                Intent intent;
-                try {
-                    intent = params.createIntent();
-                } catch (Exception e) {
-                    intent = new Intent(Intent.ACTION_GET_CONTENT);
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.setType("*/*");
-                }
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-
-                try {
-                    startActivityForResult(Intent.createChooser(intent, "选择文件"),
-                            REQ_FILE_CHOOSER);
-                } catch (Exception e) {
-                    filePathCallback = null;
-                    Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
-                    return false;
-                }
-                return true;
-            }
-        });
-        content.addView(web, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        contentHolder = content;
 
         loadingLayer = new FrameLayout(this);
         loadingLayer.setBackgroundColor(0xFF0F1220);
@@ -388,6 +334,78 @@ public class MainActivity extends Activity {
         // 不显示顶部“本机/局域网”地址条，WebView 全屏。
         bar.setVisibility(View.GONE);
         setContentView(root);
+    }
+
+    /** 端口就绪后才创建并挂载 WebView：避开 Node 引导与 Chromium 初始化在同进程叠加。 */
+    private void createAndAttachWebView() {
+        if (contentHolder == null || web != null) return;
+        web = new WebView(this);
+        web.setVisibility(View.GONE);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setDatabaseEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setAllowContentAccess(true);
+        WebView.setWebContentsDebuggingEnabled(true);
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Android 8+：网页渲染进程崩溃/被系统回收时，默认会直接让整个 App 闪退。
+                boolean crashed = false;
+                try { crashed = detail != null && detail.didCrash(); } catch (Throwable ignored) {}
+                CrashReporter.append(CrashReporter.javaLog(MainActivity.this),
+                        "[webview] render process gone, didCrash=" + crashed + "\n");
+                final String goneMsg = "网页渲染进程" + (crashed ? "崩溃" : "被系统回收")
+                        + "。\n这通常与覆盖安装后的缓存或显存占用有关，"
+                        + "建议点“安全模式重启”；也可复制诊断信息反馈。";
+                runOnUiThread(() -> {
+                    try {
+                        if (web != null) {
+                            ((ViewGroup) web.getParent()).removeView(web);
+                            web.destroy();
+                        }
+                    } catch (Throwable ignored) {}
+                    web = null;
+                    showRecovery(goneMsg);
+                });
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view,
+                                             ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (filePathCallback != null) {
+                    filePathCallback.onReceiveValue(null);
+                }
+                filePathCallback = callback;
+
+                Intent intent;
+                try {
+                    intent = params.createIntent();
+                } catch (Exception e) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                }
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+
+                try {
+                    startActivityForResult(Intent.createChooser(intent, "选择文件"),
+                            REQ_FILE_CHOOSER);
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    Toast.makeText(MainActivity.this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                    return false;
+                }
+                return true;
+            }
+        });
+        contentHolder.addView(web, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void updateAddressBar(boolean running) {

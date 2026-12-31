@@ -8,9 +8,9 @@ android {
         applicationId "com.tot.gamehub"
         minSdk 24
         targetSdk 33
-        // versionCode 9：v2.12.1 增加 Node stdio/启动链路落盘，定位原生启动退出
-        versionCode 9
-        versionName "2.12.1"
+        // versionCode 10：v2.12.2 大栈 Node 线程、WebView 延迟创建、native 回溯落盘
+        versionCode 10
+        versionName "2.12.2"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板
