@@ -45,6 +45,13 @@ function appendCrashLog(kind, err) {
 process.on('uncaughtException', (err) => appendCrashLog('uncaughtException', err));
 process.on('unhandledRejection', (reason) => appendCrashLog('unhandledRejection', reason));
 
+/* 启动轨迹：记录 Node 版本、入口与监听时间，native 异常退出时可据此判断走到哪一步。 */
+const BOOT_LOG = path.join(DATA_DIR, 'boot.log');
+try {
+  fs.appendFileSync(BOOT_LOG, '[' + new Date().toISOString() + '] node start '
+    + process.version + ' argv=' + process.argv.slice(1).join(' ') + '\n');
+} catch (e) {}
+
 const CATEGORIES = ['增量游戏', '模组树', '放置挂机', '联机放置', '点击放置', '模拟经营', '模拟', '挖矿', '修仙',
   '太空', '动作', '射击', '角色扮演', '策略', '休闲', '冒险', '竞速', '解谜', '体育', '英文游戏', '其他'];
 const STATUSES = ['正式版', '试玩版', '开发中', '已停更'];
@@ -5740,6 +5747,7 @@ const safeTask = (fn, label) => () => {
 
 server.listen(PORT, () => {
   console.log(`GameHub v2 已启动： http://localhost:${PORT}`);
+  try { fs.appendFileSync(BOOT_LOG, '[' + new Date().toISOString() + '] listening on ' + PORT + '\n'); } catch (e) {}
   safeTask(maintenance, 'maintenance')();
   setTimeout(safeTask(runLinkCheck, 'linkcheck'), 15000);
   setInterval(safeTask(maintenance, 'maintenance'), 3600e3).unref();

@@ -1,6 +1,9 @@
 package com.tot.gamehub;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -8,6 +11,7 @@ import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -17,6 +21,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -28,8 +33,9 @@ public class MainActivity extends Activity {
 
     private static final int PORT = 3000;
     private static final int REQ_FILE_CHOOSER = 2001;
-    // 内置 assets 代码对应的版本；远程热更新版本会下载到独立目录并优先使用。
-    private static final String BUILTIN_VERSION = "2.11.4";
+    // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
+    // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
+    private static final String BUILTIN_VERSION = "2.12.0";
 
     private File appDir;
     private File dataDir;
@@ -37,8 +43,10 @@ public class MainActivity extends Activity {
     private WebView web;
     private TextView statusText;
     private TextView loadingText;
+    private LinearLayout recoveryRow;
     private FrameLayout loadingLayer;
     private boolean pageLoaded = false;
+    private boolean recoveryShown = false;
 
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -46,14 +54,32 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        CrashReporter.install(this);
         dataDir = new File(getFilesDir(), "data");
         dataDir.mkdirs();
+
+        final boolean abnormalExit = CrashReporter.wasAbnormalExit(this);
+        final boolean safeMode = CrashReporter.consumeSafeMode(this);
+        CrashReporter.markRunning(this);
 
         setupEnvironment();
         buildUi();
 
+        if (safeMode) {
+            // 安全模式：清掉 WebView 缓存（不动 localStorage，尽量保留登录态），
+            // 并在热更选择时强制使用内置完整代码，排除半更新/损坏目录。
+            try {
+                if (web != null) web.clearCache(true);
+            } catch (Throwable ignored) {}
+            loadingText.setText("安全模式启动中…\n已跳过远程热更并清理网页缓存，使用内置修复版。");
+        } else if (abnormalExit) {
+            loadingText.setText("检测到上次异常退出。\n若首页加载后再次闪退，请点下方“安全模式重启”，"
+                    + "或“复制诊断信息”发给开发者。\n\n正在正常启动…");
+            if (recoveryRow != null) recoveryRow.setVisibility(View.VISIBLE);
+        }
+
         // 后台：热更新选版/释放代码 -> 启动 Node（node::Start 阻塞在该线程）
-        new Thread(this::bootstrapAndStartNode, "node-bootstrap").start();
+        new Thread(() -> bootstrapAndStartNode(safeMode), "node-bootstrap").start();
 
         // 独立线程探测端口，通了再让 WebView 加载
         new Thread(this::waitForPortAndLoad, "port-waiter").start();
@@ -72,28 +98,27 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void bootstrapAndStartNode() {
+    private void bootstrapAndStartNode(final boolean safeMode) {
         try {
             appDir = HotUpdate.resolve(this, dataDir, BUILTIN_VERSION, msg ->
                     runOnUiThread(() -> {
-                        if (!pageLoaded && loadingText != null) loadingText.setText(msg);
-                    }));
+                        if (!pageLoaded && loadingText != null && !recoveryShown) {
+                            loadingText.setText(msg);
+                        }
+                    }), safeMode);
 
             File serverJs = new File(appDir, "server.js");
             int code = NodeBridge.startNodeWithArguments(
                     new String[]{"node", serverJs.getAbsolutePath()});
 
-            runOnUiThread(() -> {
-                if (!pageLoaded) {
-                    loadingText.setText("本地服务已退出（退出码 " + code + "）。\n请重启 App；若反复出现，请把现象反馈给开发者。");
-                }
-            });
+            runOnUiThread(() -> showRecovery(
+                    "本地服务已退出（退出码 " + code + "）。\n"
+                            + "可先尝试“安全模式重启”；若反复出现，请“复制诊断信息”反馈。"));
         } catch (Throwable t) {
-            runOnUiThread(() -> {
-                if (!pageLoaded) {
-                    loadingText.setText("启动失败：" + t);
-                }
-            });
+            CrashReporter.append(CrashReporter.javaLog(this),
+                    "[bootstrap] " + android.util.Log.getStackTraceString(t) + "\n");
+            runOnUiThread(() -> showRecovery("启动失败：" + t
+                    + "\n\n可尝试“安全模式重启”，或“复制诊断信息”反馈。"));
         }
     }
 
@@ -112,6 +137,7 @@ public class MainActivity extends Activity {
 
         final boolean ready = up;
         runOnUiThread(() -> {
+            if (recoveryShown) return; // 启动线程已报告致命错误
             if (ready) {
                 pageLoaded = true;
                 if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
@@ -119,9 +145,40 @@ public class MainActivity extends Activity {
                 updateAddressBar(true);
                 web.loadUrl("http://127.0.0.1:" + PORT + "/");
             } else {
-                loadingText.setText("服务启动超时。\n请重启 App；若反复出现，请把现象反馈给开发者。");
+                showRecovery("服务启动超时。\n可尝试“安全模式重启”，或“复制诊断信息”反馈。");
             }
         });
+    }
+
+    /** 重新显示加载层并给出恢复操作（Node 退出/启动失败/渲染进程崩溃）。 */
+    private void showRecovery(String message) {
+        recoveryShown = true;
+        pageLoaded = false;
+        if (loadingText != null) loadingText.setText(message);
+        if (recoveryRow != null) recoveryRow.setVisibility(View.VISIBLE);
+        if (web != null) web.setVisibility(View.GONE);
+        if (loadingLayer != null) loadingLayer.setVisibility(View.VISIBLE);
+    }
+
+    private void copyDiagnostics() {
+        try {
+            String text = CrashReporter.collect(this, dataDir);
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("gamehub-diagnostics", text));
+                Toast.makeText(this, "诊断信息已复制，可粘贴发给开发者", Toast.LENGTH_LONG).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "复制失败：" + t, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void safeRestart() {
+        try {
+            CrashReporter.requestSafeMode(this);
+            Toast.makeText(this, "正在以安全模式重启…", Toast.LENGTH_SHORT).show();
+        } catch (Throwable ignored) {}
+        CrashReporter.restartApp(this);
     }
 
     private void buildUi() {
@@ -167,10 +224,34 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setCacheMode(WebSettings.LOAD_NO_CACHE);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowContentAccess(true);
         WebView.setWebContentsDebuggingEnabled(true);
-        web.setWebViewClient(new WebViewClient());
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                // Android 8+：网页渲染进程崩溃/被系统回收时，默认会直接让整个 App 闪退。
+                // 这里吞掉该回调并给出恢复层，避免“首页加载完直接回桌面”。
+                boolean crashed = false;
+                try { crashed = detail != null && detail.didCrash(); } catch (Throwable ignored) {}
+                CrashReporter.append(CrashReporter.javaLog(MainActivity.this),
+                        "[webview] render process gone, didCrash=" + crashed + "\n");
+                final String goneMsg = "网页渲染进程" + (crashed ? "崩溃" : "被系统回收")
+                        + "。\n这通常与覆盖安装后的缓存或显存占用有关，"
+                        + "建议点“安全模式重启”；也可复制诊断信息反馈。";
+                runOnUiThread(() -> {
+                    try {
+                        if (web != null) {
+                            ((ViewGroup) web.getParent()).removeView(web);
+                            web.destroy();
+                        }
+                    } catch (Throwable ignored) {}
+                    web = null;
+                    showRecovery(goneMsg);
+                });
+                return true; // 已由宿主处理，系统不再杀进程
+            }
+        });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onShowFileChooser(WebView view,
@@ -223,7 +304,34 @@ public class MainActivity extends Activity {
         loadingText.setTextColor(0xFFC6CBE8);
         loadingText.setTextSize(13f);
         loadingText.setGravity(Gravity.CENTER);
-        box.addView(loadingText);
+
+        ScrollView textScroll = new ScrollView(this);
+        textScroll.setFillViewport(true);
+        LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tsLp.bottomMargin = dp(14);
+        textScroll.addView(loadingText);
+        box.addView(textScroll, tsLp);
+
+        // 异常恢复按钮（默认隐藏）
+        recoveryRow = new LinearLayout(this);
+        recoveryRow.setOrientation(LinearLayout.HORIZONTAL);
+        recoveryRow.setGravity(Gravity.CENTER);
+        Button copyBtn = new Button(this);
+        copyBtn.setText("复制诊断信息");
+        copyBtn.setTextSize(12f);
+        copyBtn.setOnClickListener(v -> copyDiagnostics());
+        Button safeBtn = new Button(this);
+        safeBtn.setText("安全模式重启");
+        safeBtn.setTextSize(12f);
+        LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bLp.setMargins(dp(8), 0, dp(8), 0);
+        recoveryRow.addView(copyBtn, bLp);
+        recoveryRow.addView(safeBtn, bLp);
+        safeBtn.setOnClickListener(v -> safeRestart());
+        recoveryRow.setVisibility(View.GONE);
+        box.addView(recoveryRow);
 
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -274,9 +382,12 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        CrashReporter.markStopped(this);
         if (web != null) {
-            ((ViewGroup) web.getParent()).removeView(web);
-            web.destroy();
+            try {
+                ((ViewGroup) web.getParent()).removeView(web);
+                web.destroy();
+            } catch (Throwable ignored) {}
             web = null;
         }
         super.onDestroy();

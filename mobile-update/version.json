@@ -1,7 +1,7 @@
 {
-  "version": "2.11.10",
+  "version": "2.12.0",
   "package": "gamehub-package.json",
-  "sha256": "adcf477883d09c07b5fc567a73fe202cd392cf3a54ec44633b76ab4b213fb7fd",
-  "notes": "修复覆盖安装旧数据后首页加载完可能闪退：单个请求或定时任务异常不再终止本地服务，错误写入 data/crash.log；旧评分/评论数据增加数组兼容。",
-  "publishedAt": "2026-12-31T12:25:45Z"
+  "sha256": "996a35c5b13a2c5d330e0c7f5b61acc3d627d16f3d502c01e3709714dabc9fad",
+  "notes": "修复覆盖安装后首页加载完闪退：新增崩溃诊断与安全模式重启、网页渲染进程崩溃恢复、损坏热更目录自动回退内置版本。",
+  "publishedAt": "2026-12-31T12:35:45Z"
 }

@@ -13,7 +13,10 @@ import java.math.BigInteger;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Iterator;
+import java.util.Locale;
 
 /**
  * 热更新：启动 Node 前选择代码目录。
@@ -30,6 +33,8 @@ import java.util.Iterator;
  *                   "files": { "相对路径": "<base64>", ... } }
  *
  * 任何网络/校验/解压失败都静默回退到当前可用版本，绝不阻塞启动。
+ * 当内置 APK 版本高于遗留 current（例如覆盖安装、上次热更半损坏）时，
+ * 会释放并回退到内置完整代码；安全模式则直接使用内置版本且不联网更新。
  * 更新源可用 data/update-url.txt 覆盖（第一行 URL），否则用 DEFAULT_URL。
  */
 public final class HotUpdate {
@@ -42,26 +47,42 @@ public final class HotUpdate {
     public interface Logger { void log(String msg); }
 
     public static File resolve(Context ctx, File dataDir, String builtinVersion, Logger logger) {
+        return resolve(ctx, dataDir, builtinVersion, logger, false);
+    }
+
+    public static File resolve(Context ctx, File dataDir, String builtinVersion,
+                               Logger logger, boolean forceBuiltin) {
         File appsRoot = new File(ctx.getFilesDir(), "apps");
         if (!appsRoot.exists()) appsRoot.mkdirs();
         File currentFile = new File(appsRoot, "current");
+        File builtin = new File(appsRoot, safeName(builtinVersion));
 
+        // 安全模式：不联网、不使用可能损坏的 current，强制释放内置完整代码。
+        if (forceBuiltin) {
+            logUpdate(dataDir, "safe mode: force builtin " + builtinVersion);
+            try {
+                releaseBuiltin(ctx, builtin);
+                writeCurrent(currentFile, builtin.getName());
+            } catch (Exception e) {
+                logUpdate(dataDir, "release builtin failed: " + e);
+            }
+            return builtin;
+        }
+
+        // 先保证有一个可启动目录：优先 current，否则释放内置。
         File codeDir = readCurrent(appsRoot, currentFile);
         if (codeDir == null) {
-            File builtin = new File(appsRoot, safeName(builtinVersion));
             try {
-                if (!new File(builtin, "server.js").exists()) {
-                    Util.deleteRecursively(builtin);
-                    Util.copyAssetTree(ctx.getAssets(), "nodejs-project", builtin);
-                }
+                releaseBuiltin(ctx, builtin);
                 writeCurrent(currentFile, builtin.getName());
                 codeDir = builtin;
             } catch (Exception e) {
-                // 释放失败时仍返回该目录，交给 Node 启动报错并显示
+                logUpdate(dataDir, "initial release builtin failed: " + e);
                 return builtin;
             }
         }
 
+        // 尝试远程热更；成功更新会直接返回新版本目录。
         try {
             String manifestUrl = manifestUrl(dataDir);
             byte[] manifestBytes = httpGet(manifestUrl, 5000, 8000);
@@ -69,64 +90,116 @@ public final class HotUpdate {
             String remoteVer = manifest.optString("version", "").trim();
             String currentVer = codeDir.getName();
 
-            if (remoteVer.isEmpty() || compareVersion(remoteVer, currentVer) <= 0) {
-                return codeDir;
-            }
-            if (logger != null) logger.log("发现新版本 " + remoteVer + "，正在更新…");
+            if (!remoteVer.isEmpty() && compareVersion(remoteVer, currentVer) > 0) {
+                if (logger != null) logger.log("发现新版本 " + remoteVer + "，正在更新…");
+                logUpdate(dataDir, "updating " + currentVer + " -> " + remoteVer);
 
-            String pkgName = manifest.optString("package", "gamehub-package.json");
-            String pkgUrl = resolveUrl(manifestUrl, pkgName);
-            byte[] pkgBytes = httpGet(pkgUrl, 8000, 25000);
+                String pkgName = manifest.optString("package", "gamehub-package.json");
+                String pkgUrl = resolveUrl(manifestUrl, pkgName);
+                byte[] pkgBytes = httpGet(pkgUrl, 8000, 25000);
 
-            String expectSha = manifest.optString("sha256", "").trim();
-            if (!expectSha.isEmpty()) {
-                String actualSha = sha256Hex(pkgBytes);
-                if (!expectSha.equalsIgnoreCase(actualSha)) {
-                    throw new Exception("更新包校验失败");
+                String expectSha = manifest.optString("sha256", "").trim();
+                if (!expectSha.isEmpty()) {
+                    String actualSha = sha256Hex(pkgBytes);
+                    if (!expectSha.equalsIgnoreCase(actualSha)) {
+                        throw new Exception("更新包校验失败");
+                    }
                 }
-            }
 
-            JSONObject pkgJson = new JSONObject(new String(pkgBytes, "UTF-8"));
-            JSONObject files = pkgJson.getJSONObject("files");
+                JSONObject pkgJson = new JSONObject(new String(pkgBytes, "UTF-8"));
+                JSONObject files = pkgJson.getJSONObject("files");
 
-            File tmp = new File(appsRoot, safeName(remoteVer) + ".tmp");
-            File next = new File(appsRoot, safeName(remoteVer));
-            Util.deleteRecursively(tmp);
-            tmp.mkdirs();
+                File tmp = new File(appsRoot, safeName(remoteVer) + ".tmp");
+                File next = new File(appsRoot, safeName(remoteVer));
+                Util.deleteRecursively(tmp);
+                tmp.mkdirs();
 
-            Iterator<String> keys = files.keys();
-            while (keys.hasNext()) {
-                String rel = keys.next();
-                if (rel == null || rel.contains("..") || rel.startsWith("/")) continue;
-                byte[] data = android.util.Base64.decode(
-                        files.getString(rel), android.util.Base64.DEFAULT);
-                File out = new File(tmp, rel);
-                if (!out.getCanonicalPath().startsWith(tmp.getCanonicalPath() + File.separator)
-                        && !out.getCanonicalPath().equals(tmp.getCanonicalPath())) {
-                    continue; // 防路径穿越
+                Iterator<String> keys = files.keys();
+                while (keys.hasNext()) {
+                    String rel = keys.next();
+                    if (rel == null || rel.contains("..") || rel.startsWith("/")) continue;
+                    byte[] data = android.util.Base64.decode(
+                            files.getString(rel), android.util.Base64.DEFAULT);
+                    File out = new File(tmp, rel);
+                    if (!out.getCanonicalPath().startsWith(tmp.getCanonicalPath() + File.separator)
+                            && !out.getCanonicalPath().equals(tmp.getCanonicalPath())) {
+                        continue; // 防路径穿越
+                    }
+                    File parent = out.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                    FileOutputStream fos = new FileOutputStream(out);
+                    try { fos.write(data); } finally { fos.close(); }
                 }
-                File parent = out.getParentFile();
-                if (parent != null) parent.mkdirs();
-                FileOutputStream fos = new FileOutputStream(out);
-                try { fos.write(data); } finally { fos.close(); }
-            }
 
-            if (!new File(tmp, "server.js").exists()) {
-                throw new Exception("更新包缺少 server.js");
-            }
+                if (!isComplete(tmp)) {
+                    throw new Exception("更新包不完整（缺少 server.js 或页面文件）");
+                }
 
-            Util.deleteRecursively(next);
-            if (!tmp.renameTo(next)) {
-                throw new Exception("无法切换到新版本目录");
+                Util.deleteRecursively(next);
+                if (!tmp.renameTo(next)) {
+                    throw new Exception("无法切换到新版本目录");
+                }
+                writeCurrent(currentFile, next.getName());
+                logUpdate(dataDir, "updated to " + remoteVer);
+                if (logger != null) logger.log("已更新到 " + remoteVer + "，正在启动…");
+                return next;
             }
-            writeCurrent(currentFile, next.getName());
-            codeDir = next;
-            if (logger != null) logger.log("已更新到 " + remoteVer + "，正在启动…");
         } catch (Throwable t) {
-            // 无网 / 超时 / 校验失败 / 解析失败：继续使用当前 codeDir
-            if (logger != null) logger.log("更新检查未完成，使用当前版本启动。");
+            // 无网 / 超时 / 校验失败 / 解析失败：继续走下面的本地回退。
+            logUpdate(dataDir, "remote update skipped: " + t);
+            if (logger != null) logger.log("更新检查未完成，使用本地版本启动。");
         }
-        return codeDir;
+
+        // 本地回退：若内置 APK 比遗留 current 更新（覆盖安装新版壳），
+        // 或 current 已不完整，则释放并切换到内置完整代码。
+        try {
+            boolean currentUsable = codeDir != null && isComplete(codeDir);
+            boolean builtinComplete = isComplete(builtin);
+            if (!builtinComplete) {
+                releaseBuiltin(ctx, builtin);
+                builtinComplete = true;
+            }
+            boolean builtinNewer = builtinComplete
+                    && (!currentUsable
+                        || compareVersion(builtinVersion, codeDir.getName()) > 0);
+            if (builtinNewer) {
+                writeCurrent(currentFile, builtin.getName());
+                logUpdate(dataDir, "fallback to builtin " + builtinVersion
+                        + " (current=" + (codeDir == null ? "null" : codeDir.getName())
+                        + ", usable=" + currentUsable + ")");
+                return builtin;
+            }
+        } catch (Throwable t) {
+            logUpdate(dataDir, "builtin fallback failed: " + t);
+        }
+        return codeDir != null ? codeDir : builtin;
+    }
+
+    /** 一个可启动代码目录至少要有 server.js 与首页。 */
+    private static boolean isComplete(File dir) {
+        return dir != null
+                && new File(dir, "server.js").length() > 0
+                && new File(dir, "public/index.html").length() > 0;
+    }
+
+    private static void releaseBuiltin(Context ctx, File builtin) throws Exception {
+        if (isComplete(builtin)) return;
+        Util.deleteRecursively(builtin);
+        Util.copyAssetTree(ctx.getAssets(), "nodejs-project", builtin);
+        if (!isComplete(builtin)) {
+            throw new Exception("内置资源释放不完整");
+        }
+    }
+
+    private static void logUpdate(File dataDir, String msg) {
+        try {
+            if (dataDir == null) return;
+            File f = new File(dataDir, "hotupdate.log");
+            String ts = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(new Date());
+            FileOutputStream fos = new FileOutputStream(f, true);
+            try { fos.write(("[" + ts + "] " + msg + "\n").getBytes("UTF-8")); }
+            finally { fos.close(); }
+        } catch (Throwable ignored) {}
     }
 
     private static String manifestUrl(File dataDir) {
@@ -162,7 +235,7 @@ public final class HotUpdate {
                 return null;
             }
             File dir = new File(appsRoot, name);
-            if (new File(dir, "server.js").exists()) return dir;
+            if (isComplete(dir)) return dir;
         } catch (Exception ignore) {}
         return null;
     }

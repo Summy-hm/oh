@@ -8,9 +8,9 @@ android {
         applicationId "com.tot.gamehub"
         minSdk 24
         targetSdk 33
-        // versionCode 7：v2.11.9 的全 ABI 兼容重打包（arm64/armv7/x86_64）
-        versionCode 7
-        versionName "2.11.9"
+        // versionCode 8：v2.12.0 覆盖安装闪退修复（崩溃采集/渲染进程恢复/热更自愈）
+        versionCode 8
+        versionName "2.12.0"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板

@@ -1,0 +1,40 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.0
+androidVersionCode: 8
+exeShellVersion: 2.11.9 (未重打；启动后热更到最新业务版)
+hotUpdateChannelVersion: 2.12.0
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.0.apk
+    bytes: 65849246
+    sha256: 73fd45a7331b6950e7943f12faf076d69b99432330db227d9a9293680582b733
+    versionCode: 8
+    abis: arm64-v8a, armeabi-v7a, x86_64
+    minSdk: 24 (Android 7.0)
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+toolchain:
+  apkNode: v18.20.4 (nodejs-mobile)
+  apkBuild: JDK 11, Android SDK 33, NDK 25.2.9519653, Gradle 7.6.2
+  exeNode: v22.24.0 (官方 win-x64), Node SEA + postject + resedit
+
+signing:
+  apk: debug-signed (与 v2.11.9 code7 同一 debug 证书，可覆盖安装；SignPath 待 CI 签名)
+  exe: unsigned (Authenticode；SignPath 开源申请已提交，等待审核)
+
+notes: |
+  v2.12.0 (versionCode 8) 修复覆盖安装旧版本后“首页加载完闪退/停止运行”：
+  1. WebView 渲染进程崩溃(onRenderProcessGone)不再直接杀进程，给出恢复层；
+  2. 新增 CrashReporter，Java 异常/启动轨迹/热更日志落盘并可一键复制诊断；
+  3. 启动页新增“安全模式重启”：跳过远程热更、清 WebView 缓存、强制使用内置完整代码；
+  4. HotUpdate 校验 server.js + public/index.html 完整性，内置版本(2.12.0)高于遗留
+     current 或 current 损坏时自动回退内置；新增 data/hotupdate.log；
+  5. 服务端补全局异常兜底与 boot.log（2.11.10 起），业务版本统一 2.12.0。
+  注意：原生层修复无法仅靠热更到达，已安装用户需覆盖安装本 APK；数据保留。
+  Windows EXE 壳仍为 v2.11.9，业务代码经热更通道更新到 2.12.0。
