@@ -1,11 +1,13 @@
 name: Build GameHub shells
 
 # 壳工程不随业务热更频繁变动，因此只在手动触发或打 shell-v* tag 时构建。
-#   手动：Actions -> Build GameHub shells -> Run workflow，填壳版本（默认 2.11.4）
-#   发布：git tag shell-v2.11.4 && git push origin shell-v2.11.4
+#   手动：Actions -> Build GameHub shells -> Run workflow，填壳版本（默认 2.11.9）
+#   发布：git tag shell-v2.11.9 && git push origin shell-v2.11.9
 # tag 构建会额外创建 GitHub Release 并附带 APK/EXE/SHA256SUMS/BUILD-INFO。
 #
-# SignPath 代码签名在申请通过后接入，见 docs/SIGNPATH.md；当前产物为未签名/debug 签名。
+# SignPath：配置 vars.SIGNPATH_ENABLED=true 及对应 secrets/vars 后，EXE/APK
+# 会在 CI 内提交签名；未配置时签名步骤自动跳过（未签名 EXE / debug APK）。
+# 详见 docs/SIGNPATH.md。
 
 on:
   workflow_dispatch:
