@@ -71,13 +71,16 @@ SHA256。未启用时行为与普通 CI 完全一致（产物为未签名 EXE / 
      嵌套在 ZIP 容器中）。建议直接用后台的 Android 模板，避免手写 schema 差异。
 6. 记录上述 org/project/policy/config slug 与 API Token，填入第 1 节。
 
-## 3. GitHub 镜像（受信构建前提）
+## 3. GitHub 镜像（已建立）
 
-SignPath 受信构建以 GitHub Actions 集成为主，Gitee 不能直接作为该受信源，因此需把
-`tot130/oh` 镜像到 GitHub（如 `Summy-hm/oh`）。推送 `.github/workflows/` 需要
-token 具备 `workflow` scope（现有发布 token 只有 `repo`，需重新走一次设备授权）。
-镜像后可加一个从 Gitee 到 GitHub 的同步动作，或发版前手动 `git push github main`
-与 `git push github shell-v<版本>`。
+- 公开镜像：<https://github.com/Summy-hm/oh>，`main` 已与 Gitee 同步，
+  Actions 工作流 **Build GameHub shells** 为 active。
+- 推送 `.github/workflows/` 需要 `workflow` scope（2026-12-31 已通过设备授权，
+  token 仅存本机 `~/.config/gamehub/gh_token`，不写入仓库/记忆/对话）。
+- 发版同步：`git push <github-url> main`，签名发版时再推 tag
+  `shell-v<版本>`；不要把带 token 的 URL 写进 `.git/config`。
+- 工作流仅在手动 `workflow_dispatch` 或推送 `shell-v*` tag 时构建，普通 push
+  `main` 不会出包；未配置 `SIGNPATH_ENABLED=true` 时签名步骤自动跳过。
 
 ## 4. 发布第一个签名版本
 
