@@ -1,7 +1,7 @@
 {
-  "version": "2.11.9",
+  "version": "2.11.10",
   "package": "gamehub-package.json",
-  "sha256": "2da03e12790460e4da8dd28eb6158e348e902d5a8d0a346ba4770afc0702a1e3",
-  "notes": "新增 Pages：我的页可部署本地文件/文件夹或公开仓库，生成 /gameplay 链接并支持一键发布到公网；上传文件统一为 /gamehub 路径",
-  "publishedAt": "2026-12-31T11:08:05Z"
+  "sha256": "adcf477883d09c07b5fc567a73fe202cd392cf3a54ec44633b76ab4b213fb7fd",
+  "notes": "修复覆盖安装旧数据后首页加载完可能闪退：单个请求或定时任务异常不再终止本地服务，错误写入 data/crash.log；旧评分/评论数据增加数组兼容。",
+  "publishedAt": "2026-12-31T12:25:45Z"
 }

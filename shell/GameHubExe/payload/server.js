@@ -27,6 +27,24 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const PAGES_DIR = path.join(DATA_DIR, 'pages'); // 用户 Pages 静态部署目录：pages/<pageId>/
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
+/* 移动端壳稳定性：未捕获异常 / 未处理 Promise 拒绝统一落盘到 data/crash.log。
+   APK/EXE 内 Node 一旦因单个请求、迁移或定时任务抛错而退出，WebView 就会表现为
+   “首页加载完直接闪退/停止运行”。这里先保住进程并留下堆栈，便于定位具体脏数据或路由。 */
+const CRASH_LOG = path.join(DATA_DIR, 'crash.log');
+function appendCrashLog(kind, err) {
+  try {
+    try {
+      if (fs.existsSync(CRASH_LOG) && fs.statSync(CRASH_LOG).size > 2 * 1024 * 1024) {
+        fs.renameSync(CRASH_LOG, CRASH_LOG + '.old');
+      }
+    } catch (e) {}
+    const detail = err && err.stack ? err.stack : (typeof err === 'string' ? err : String(err));
+    fs.appendFileSync(CRASH_LOG, '[' + new Date().toISOString() + '] ' + kind + ' ' + detail + '\n');
+  } catch (e) {}
+}
+process.on('uncaughtException', (err) => appendCrashLog('uncaughtException', err));
+process.on('unhandledRejection', (reason) => appendCrashLog('unhandledRejection', reason));
+
 const CATEGORIES = ['增量游戏', '模组树', '放置挂机', '联机放置', '点击放置', '模拟经营', '模拟', '挖矿', '修仙',
   '太空', '动作', '射击', '角色扮演', '策略', '休闲', '冒险', '竞速', '解谜', '体育', '英文游戏', '其他'];
 const STATUSES = ['正式版', '试玩版', '开发中', '已停更'];
@@ -4946,10 +4964,14 @@ const viewSeen = new Set();
 function maintenance() {
   const cutoff = now() - ARCHIVE_DAYS * 864e5;
   let changed = false;
-  for (const g of db.games) {
-    let last = new Date(g.updatedAt || g.createdAt).getTime();
-    (g.ratings || []).forEach((r) => { last = Math.max(last, new Date(r.updatedAt || r.createdAt || 0).getTime()); });
-    (g.comments || []).forEach((c) => { last = Math.max(last, new Date(c.createdAt).getTime()); });
+  const games = Array.isArray(db.games) ? db.games : [];
+  for (const g of games) {
+    if (!g || typeof g !== 'object') continue;
+    let last = new Date(g.updatedAt || g.createdAt).getTime() || 0;
+    const ratings = Array.isArray(g.ratings) ? g.ratings : [];
+    const comments = Array.isArray(g.comments) ? g.comments : [];
+    ratings.forEach((r) => { last = Math.max(last, new Date((r && (r.updatedAt || r.createdAt)) || 0).getTime() || 0); });
+    comments.forEach((c) => { last = Math.max(last, new Date((c && c.createdAt) || 0).getTime() || 0); });
     const shouldArchive = last < cutoff && !g.hidden && (g.ratings || []).length + (g.comments || []).length < 50;
     if (g.archived !== shouldArchive) {
       g.archived = shouldArchive;
@@ -5536,7 +5558,7 @@ function serveGameplay(req, res, pathname, urlObj) {
   return res.end('404 Missing index.html');
 }
 
-const server = http.createServer((req, res) => {
+const requestHandler = (req, res) => {
   const pathname = (req.url || '/').split('?')[0];
 
   if (pathname === '/api/health') return sendJSON(res, 200, { ok: true, at: nowISO() });
@@ -5678,15 +5700,51 @@ const server = http.createServer((req, res) => {
   }
 
   serveStatic(req, res, pathname);
+};
+
+/* 顶层请求兜底：同步抛错或返回的 Promise reject 都只结束当前请求并记录，
+   不再让整个 Node 进程退出（/api 分支内部已有自己的 catch）。 */
+const server = http.createServer((req, res) => {
+  let maybePromise;
+  try {
+    maybePromise = requestHandler(req, res);
+  } catch (err) {
+    appendCrashLog('request-sync', err);
+    if (!res.headersSent) {
+      try {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('500 Internal Server Error');
+      } catch (e) {}
+    }
+    return;
+  }
+  if (maybePromise && typeof maybePromise.catch === 'function') {
+    maybePromise.catch((err) => {
+      appendCrashLog('request-async', err);
+      if (!res.headersSent) {
+        try { sendJSON(res, 500, { ok: false, message: '服务器内部错误' }); } catch (e) {}
+      }
+    });
+  }
 });
+
+/* 定时/启动任务统一包一层，避免异步异常成为 unhandledRejection 或同步异常中断启动回调。 */
+const safeTask = (fn, label) => () => {
+  try {
+    const r = fn();
+    if (r && typeof r.catch === 'function') r.catch((e) => appendCrashLog(label, e));
+  } catch (e) {
+    appendCrashLog(label, e);
+  }
+};
 
 server.listen(PORT, () => {
   console.log(`GameHub v2 已启动： http://localhost:${PORT}`);
-  maintenance();
-  setTimeout(() => runLinkCheck(), 15000);
-  setInterval(maintenance, 3600e3).unref();
-  setInterval(() => runLinkCheck(), 6 * 3600e3).unref();
-  setInterval(() => { try { if (!fs.existsSync(DB_FILE)) return; snapshotIfNeeded(); } catch (e) {} }, 6 * 3600e3).unref();
+  safeTask(maintenance, 'maintenance')();
+  setTimeout(safeTask(runLinkCheck, 'linkcheck'), 15000);
+  setInterval(safeTask(maintenance, 'maintenance'), 3600e3).unref();
+  setInterval(safeTask(runLinkCheck, 'linkcheck'), 6 * 3600e3).unref();
+  setInterval(() => { try { if (!fs.existsSync(DB_FILE)) return; snapshotIfNeeded(); } catch (e) { appendCrashLog('snapshot', e); } }, 6 * 3600e3).unref();
 });
 
 process.on('SIGTERM', () => { try { if (saveTimer) { clearTimeout(saveTimer); fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); } } catch (e) {} process.exit(0); });
