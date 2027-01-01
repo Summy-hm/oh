@@ -36,12 +36,12 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.0";
+    private static final String BUILTIN_VERSION = "2.13.2";
 
-    // 在线壳模式：不启动内置 Node，直接用 WebView 加载线上站点，
-    // 绕开部分机型（华为 Android12 / nodejs-mobile）在 node::Start 原生初始化期的崩溃。
-    // 要恢复“本机离线 Node 服务”安装包，把 ONLINE_MODE 改为 false 再重新构建。
-    private static final boolean ONLINE_MODE = true;
+    // 完整本地模式：启动 APK 内置的 Gitee 同步源码（assets/nodejs-project），
+    // Node 监听 127.0.0.1:3000，WebView 只访问本机服务，不依赖帽子云页面。
+    // 保留连续崩溃后的诊断模式，用于排查个别机型的 nodejs-mobile 原生兼容问题。
+    private static final boolean ONLINE_MODE = false;
     private static final String ONLINE_URL = "https://gamehub-10g3r3iy.maozi.io/";
 
     private File appDir;
@@ -69,6 +69,15 @@ public class MainActivity extends Activity {
         CrashReporter.install(this);
         dataDir = new File(getFilesDir(), "data");
         dataDir.mkdirs();
+
+        // 覆盖安装新内置版本时，清掉旧版本连续崩溃计数，避免用户永远被锁在诊断壳。
+        android.content.SharedPreferences hubPrefs =
+                getSharedPreferences("gamehub-runtime", MODE_PRIVATE);
+        String lastBuiltin = hubPrefs.getString("builtinVersion", "");
+        if (!BUILTIN_VERSION.equals(lastBuiltin)) {
+            CrashReporter.clearCrashCount(this);
+            hubPrefs.edit().putString("builtinVersion", BUILTIN_VERSION).apply();
+        }
 
         final boolean abnormalExit = CrashReporter.wasAbnormalExit(this);
         final boolean manualSafe = CrashReporter.consumeSafeMode(this);
@@ -290,15 +299,13 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             if (recoveryShown) return; // 启动线程已报告致命错误
             if (ready) {
-                // 不再自动创建 WebView：真机在“端口就绪→new WebView/loadUrl”瞬间 native 秒退。
-                // 先停在原生选择面板，提供系统浏览器独立进程入口作为可用兜底。
                 logHwState("port-ready");
                 if (loadingText != null) {
-                    loadingText.setText("本地服务已就绪。\n\n"
-                            + "· 点“进入应用”使用内置网页（若再次秒退，请改用系统浏览器）；\n"
-                            + "· 或点“用系统浏览器打开”，地址 127.0.0.1:" + PORT + "。");
+                    loadingText.setText("本地服务已就绪，正在进入…");
                 }
-                if (readyRow != null) readyRow.setVisibility(View.VISIBLE);
+                // 正常安装包直接进入内置 WebView；若 WebView 渲染进程崩溃，
+                // onRenderProcessGone 会切到恢复层并提供诊断/系统浏览器兜底。
+                enterBuiltin();
             } else {
                 showRecovery("服务启动超时。\n可尝试“安全模式重启”，或“复制诊断信息”反馈。");
             }
@@ -456,12 +463,17 @@ public class MainActivity extends Activity {
         Button safeBtn = new Button(this);
         safeBtn.setText("安全模式重启");
         safeBtn.setTextSize(12f);
+        Button browserBtn = new Button(this);
+        browserBtn.setText("系统浏览器");
+        browserBtn.setTextSize(12f);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.setMargins(dp(8), 0, dp(8), 0);
         recoveryRow.addView(copyBtn, bLp);
+        recoveryRow.addView(browserBtn, bLp);
         recoveryRow.addView(safeBtn, bLp);
         safeBtn.setOnClickListener(v -> safeRestart());
+        browserBtn.setOnClickListener(v -> openInSystemBrowser());
         recoveryRow.setVisibility(View.GONE);
         box.addView(recoveryRow);
 

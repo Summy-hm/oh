@@ -273,6 +273,25 @@ function nextGameId() {
   }
   return String(cap + 1);
 }
+/* Pages ID：与作品 ID 同一套短编号规则。
+   位数按 Pages 全局序号的位数决定：第 1 个是 1 位，第 10 个是 2 位；
+   老的长 hex ID 不参与序号，也永远保留可访问。 */
+function nextPageId() {
+  if (!Array.isArray(db.pages)) db.pages = [];
+  const seq = (Number(db.pageSeq) || 0) + 1;
+  db.pageSeq = seq;
+  const cap = Math.pow(10, String(seq).length) - 1;
+  const used = new Set(db.pages.map((p) => String(p.id)));
+  for (let i = 0; i < 400; i++) {
+    const id = String(1 + Math.floor(Math.random() * cap));
+    if (!used.has(id)) return id;
+  }
+  for (let n = 1; n <= cap; n++) {
+    if (!used.has(String(n))) return String(n);
+  }
+  return String(cap + 1);
+}
+
 /* 作品 ID 的兼容层：老 ID 永远能用
    - 作品被改 ID 时，旧 ID 进 db.aliases（old → new），旧链接 301 / API 307 到新地址
    - 任何曾经存在过的 ID 都不会变成死链 */
@@ -2221,7 +2240,9 @@ async function handleApi(req, res, pathname) {
       email = normEmail(viewer.email);
     }
     if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
-    if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
+    /* 给已登录账号发改密码码时，邮箱来自账号绑定记录；老账号可能绑定过白名单外邮箱，
+       不能在这一步把账号主人挡在改密门外。注册/新绑定仍走域名白名单。 */
+    if (purpose !== 'password' && !emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
     const owner = emailLookup(email);
     if (purpose === 'register' && owner) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录' });
     /* 免授权码模式：注册 / 登录 / 绑定都不再要求 SMTP 服务授权码。 */
@@ -2354,15 +2375,15 @@ async function handleApi(req, res, pathname) {
     if (newPassword.length < 6 || newPassword.length > 64) {
       return sendJSON(res, 400, { ok: false, message: '新密码长度需在 6-64 位之间' });
     }
-    if (viewer.hasPassword !== false) {
-      const oldPassword = String(body.oldPassword || '');
-      if (!verifyPassword(oldPassword, viewer)) {
-        return sendJSON(res, 400, { ok: false, message: '原密码不正确' });
-      }
-    } else {
+    const emailCode = String(body.code || '').replace(/\D/g, '');
+    const oldPassword = String(body.oldPassword || '');
+
+    /* 已登录会话本身可由邮箱验证码二次确认。
+       这样老版本邮箱自动建号（可能带随机密码、没有 hasPassword=false 标记）
+       也不会被“原密码”永久卡住。 */
+    if (emailCode) {
       const email = normEmail(viewer.email);
-      const code = String(body.code || '').replace(/\D/g, '');
-      if (!email) return sendJSON(res, 400, { ok: false, message: '当前账号没有绑定邮箱，请先在账号安全里绑定邮箱' });
+      if (!email) return sendJSON(res, 400, { ok: false, message: '当前账号没有绑定邮箱，请先绑定邮箱' });
       const rec = EMAIL_CODES.get(email);
       if (!rec || rec.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
       if (rec.userId && rec.userId !== viewer.id) return sendJSON(res, 400, { ok: false, message: '验证码不属于当前账号' });
@@ -2370,8 +2391,14 @@ async function handleApi(req, res, pathname) {
         return sendJSON(res, 400, { ok: false, message: '请先获取用于设置密码的邮箱验证码' });
       }
       if (rec.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '错太多次，重新获取' }); }
-      if (rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
+      if (rec.code !== emailCode) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
       EMAIL_CODES.delete(email);
+    } else if (viewer.hasPassword !== false) {
+      if (!verifyPassword(oldPassword, viewer)) {
+        return sendJSON(res, 400, { ok: false, message: '原密码不正确；如果忘记原密码，请切换到邮箱验证码方式' });
+      }
+    } else {
+      return sendJSON(res, 400, { ok: false, message: '请填写邮箱验证码' });
     }
     const p = hashPassword(newPassword);
     viewer.salt = p.salt;
@@ -3245,6 +3272,8 @@ async function handleApi(req, res, pathname) {
       ok: true,
       tokens: (user.tokens || []).map((t) => ({ id: t.id, name: t.name, prefix: t.prefix, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, current: false })),
       hasRecovery: !!(user.recovery && user.recovery.hash),
+      hasEmail: !!user.email,
+      email: user.email ? maskEmail(user.email) : '',
       hasPassword: user.hasPassword !== false
     });
   }
@@ -5257,7 +5286,7 @@ async function handlePagesApi(req, res, pathname) {
     // 文件夹上传 / 压缩包可能自带一层同名根目录，统一剥掉以便找到 index.html
     fileMap = stripTopLevelDir(fileMap);
 
-    const id = crypto.randomBytes(9).toString('hex');
+    const id = nextPageId();
     let stat;
     try { stat = writePageFiles(id, fileMap); }
     catch (e) {
@@ -5277,7 +5306,7 @@ async function handlePagesApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
   }
 
-  const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32})$/i);
+  const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32}|\d{1,10})$/i);
   if (m) {
     const page = (db.pages || []).find((p) => p.id === m[1]);
     if (!page) return sendJSON(res, 404, { ok: false, message: '页面不存在' }), true;
@@ -5301,7 +5330,7 @@ async function handlePagesApi(req, res, pathname) {
    不依赖用户名 / 标题 / 数据库记录，也不需要任何公网域名环境变量；
    浏览器用当前访问域名打开，帽子云或反向代理把请求转到本服务即可。 */
 function servePageDirect(req, res, pathname) {
-  const m = pathname.match(/^\/pages\/([a-f0-9]{8,32})(?:\/(.*))?$/i);
+  const m = pathname.match(/^\/pages\/([a-f0-9]{8,32}|\d{1,10})(?:\/(.*))?$/i);
   if (!m) return false;
   const pageId = m[1];
   const root = pageDir(pageId);
@@ -5352,7 +5381,7 @@ function servePageDirect(req, res, pathname) {
 function serveGameplay(req, res, pathname, urlObj) {
   if (pathname === '/gameplay' || pathname === '/gameplay/') {
     const pid = urlObj.searchParams.get('playid') || urlObj.searchParams.get('id');
-    if (pid && /^[a-f0-9]{8,32}$/i.test(pid)) {
+    if (pid && /^([a-f0-9]{8,32}|\d{1,10})$/i.test(pid)) {
       const page = (db.pages || []).find((p) => p.id === pid);
       if (page) {
         res.writeHead(302, { Location: gameplayPath(page) });
@@ -5368,7 +5397,7 @@ function serveGameplay(req, res, pathname, urlObj) {
     return res.end('404 Page Not Found');
   }
 
-  const m = pathname.match(/^\/gameplay\/([^/]+)\/([a-f0-9]{8,32})(?:\/(.*))?$/i);
+  const m = pathname.match(/^\/gameplay\/([^/]+)\/([a-f0-9]{8,32}|\d{1,10})(?:\/(.*))?$/i);
   if (!m) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     return res.end('404 Not Found');

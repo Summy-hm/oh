@@ -776,7 +776,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101a';
+  const BUILD_TAG = '20270101b';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -2906,6 +2906,10 @@
           '<button class="mini danger" data-token-del="' + t.id + '" type="button">撤销</button></td>' +
       '</tr>').join('');
 
+    const pwHasEmail = !!(data.hasEmail || (state.user && state.user.email));
+    const pwEmailMask = data.email || (state.user && state.user.email) || '';
+    let pwMode = data.hasPassword ? 'old' : 'email';
+
     box.innerHTML =
       '<div class="pane-card">' +
         '<h3>访问令牌</h3>' +
@@ -2938,15 +2942,24 @@
       '<div class="pane-card">' +
         '<h3>' + (data.hasPassword ? '修改密码' : '设置密码') + '</h3>' +
         (data.hasPassword
-          ? '<p class="hint">输入原密码和新密码即可修改；改完下次登录用新密码，当前已登录状态不受影响。</p>'
+          ? '<p class="hint">默认输入原密码；如果原密码不正确或已遗忘，但账号绑定了邮箱，可切换成邮箱验证码验证。改完下次登录用新密码，当前登录状态不受影响。</p>'
           : '<p class="hint">当前账号还没有密码（通过邮箱验证码或第三方登录创建）。用绑定邮箱收一次验证码就能设置密码，之后也能用账号名 + 密码登录。' +
-            (state.user && state.user.email ? '验证码发送到 <b>' + esc(state.user.email) + '</b>。' : '') + '</p>') +
-        (data.hasPassword
-          ? '<div class="field"><label for="pwOld">原密码</label>' +
-            '<input id="pwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>'
-          : '<div class="field"><label for="pwCode">邮箱验证码</label><div class="phone-line">' +
+            (pwEmailMask ? '验证码发送到 <b>' + esc(pwEmailMask) + '</b>。' : '') + '</p>') +
+        (data.hasPassword && pwHasEmail
+          ? '<div class="phone-line" style="margin-bottom:10px">' +
+              '<button class="mini" id="pwModeOld" type="button">用原密码</button>' +
+              '<button class="mini" id="pwModeEmail" type="button">用邮箱验证码</button>' +
+            '</div>'
+          : '') +
+        '<div class="field" id="pwOldBox" style="' + (pwMode === 'old' ? '' : 'display:none') + '"><label for="pwOld">原密码</label>' +
+          '<input id="pwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>' +
+        (pwHasEmail
+          ? '<div class="field" id="pwEmailBox" style="' + (pwMode === 'email' ? '' : 'display:none') + '"><label for="pwCode">邮箱验证码</label><div class="phone-line">' +
             '<input id="pwCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />' +
-            '<button class="btn btn-ghost" id="pwSend" type="button">获取验证码</button></div></div>') +
+            '<button class="btn btn-ghost" id="pwSend" type="button">获取验证码</button></div>' +
+            (pwEmailMask ? '<p class="hint">使用账号绑定邮箱 <b>' + esc(pwEmailMask) + '</b>；本地/自建模式下验证码会直接显示在提示中。</p>' : '') +
+            '</div>'
+          : (!data.hasPassword ? '<p class="form-err">当前账号没有绑定邮箱，无法用邮箱验证码设置密码；请先绑定邮箱，或使用修复代码重置。</p>' : '')) +
         '<div class="field"><label for="pwNew">新密码</label>' +
           '<input id="pwNew" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 6 位" /></div>' +
         '<div class="field"><label for="pwNew2">确认新密码</label>' +
@@ -3065,6 +3078,20 @@
     });
 
     /* 修改 / 设置密码 */
+    const pwOldBox = $('pwOldBox');
+    const pwEmailBox = $('pwEmailBox');
+    const setPwMode = (mode) => {
+      pwMode = mode;
+      if (pwOldBox) pwOldBox.style.display = mode === 'old' ? '' : 'none';
+      if (pwEmailBox) pwEmailBox.style.display = mode === 'email' ? '' : 'none';
+      const errBox = $('pwErr');
+      if (errBox) errBox.textContent = '';
+    };
+    const pwModeOldBtn = $('pwModeOld');
+    const pwModeEmailBtn = $('pwModeEmail');
+    if (pwModeOldBtn) pwModeOldBtn.addEventListener('click', () => setPwMode('old'));
+    if (pwModeEmailBtn) pwModeEmailBtn.addEventListener('click', () => setPwMode('email'));
+
     const pwSendBtn = $('pwSend');
     if (pwSendBtn) {
       pwSendBtn.addEventListener('click', async () => {
@@ -3094,12 +3121,12 @@
         if (np.length < 6 || np.length > 64) { errBox.textContent = '新密码长度需在 6-64 位之间'; return; }
         if (np !== np2) { errBox.textContent = '两次输入的新密码不一致'; return; }
         const body = { newPassword: np };
-        if (data.hasPassword) {
-          body.oldPassword = $('pwOld').value || '';
-          if (!body.oldPassword) { errBox.textContent = '请输入原密码'; return; }
-        } else {
-          body.code = ($('pwCode').value || '').replace(/\D/g, '');
+        if (pwMode === 'email') {
+          body.code = ($('pwCode') ? $('pwCode').value : '').replace(/\D/g, '');
           if (body.code.length !== 6) { errBox.textContent = '填邮箱收到的 6 位验证码'; return; }
+        } else {
+          body.oldPassword = $('pwOld') ? ($('pwOld').value || '') : '';
+          if (data.hasPassword && !body.oldPassword) { errBox.textContent = '请输入原密码，或切换到邮箱验证码'; return; }
         }
         pwGoBtn.disabled = true;
         pwGoBtn.textContent = '保存中…';

@@ -77,12 +77,18 @@ function releaseEmbedded(dir) {
   });
 }
 
+function isCompleteDir(dir) {
+  return !!dir
+    && fs.existsSync(path.join(dir, 'server.js'))
+    && fs.existsSync(path.join(dir, 'public', 'index.html'));
+}
+
 function readCurrent(appsDir) {
   try {
     const name = fs.readFileSync(path.join(appsDir, 'current'), 'utf8').trim();
     if (!name || name.includes('..') || name.includes('/') || name.includes('\\')) return null;
     const dir = path.join(appsDir, name);
-    if (fs.existsSync(path.join(dir, 'server.js'))) return { dir: dir, version: name };
+    if (isCompleteDir(dir)) return { dir: dir, version: name };
   } catch (e) {}
   return null;
 }
@@ -154,13 +160,18 @@ function manifestUrl(dataDir) {
 
 async function prepareCodeDir(dirs) {
   fs.mkdirSync(dirs.appsDir, { recursive: true });
-  let cur = readCurrent(dirs.appsDir);
+  const builtinDir = path.join(dirs.appsDir, APP_VERSION);
 
-  if (!cur) {
-    const builtinDir = path.join(dirs.appsDir, APP_VERSION);
-    if (!fs.existsSync(path.join(builtinDir, 'server.js'))) {
-      releaseEmbedded(builtinDir);
-    }
+  // 每次启动都保证当前 EXE 内置版本完整；覆盖安装到新版本时，
+  // 即使旧 apps/current 仍可用，也先切换到随 EXE 发布的完整源码目录。
+  if (!isCompleteDir(builtinDir)) {
+    releaseEmbedded(builtinDir);
+  }
+
+  let cur = readCurrent(dirs.appsDir);
+  if (!cur
+      || !isCompleteDir(cur.dir)
+      || compareVersions(APP_VERSION, cur.version) > 0) {
     writeCurrent(dirs.appsDir, APP_VERSION);
     cur = { dir: builtinDir, version: APP_VERSION };
   }
@@ -202,8 +213,8 @@ async function prepareCodeDir(dirs) {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.writeFileSync(dest, Buffer.from(files[rel], 'base64'));
     });
-    if (!fs.existsSync(path.join(tmp, 'server.js'))) {
-      throw new Error('更新包缺少 server.js');
+    if (!isCompleteDir(tmp)) {
+      throw new Error('更新包不完整（缺少 server.js 或 public/index.html）');
     }
     fs.rmSync(next, { recursive: true, force: true });
     fs.renameSync(tmp, next);

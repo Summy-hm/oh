@@ -1,7 +1,7 @@
 {
-  "version": "2.13.1",
+  "version": "2.13.2",
   "package": "gamehub-package.json",
-  "sha256": "0de33b0019b889b61775a34d3d75d4cd55bb3b923c2d03e6fff6e08cecf2cb96",
-  "notes": "邮箱验证码登录遇到未注册邮箱时不再用邮箱前缀自动建号，改为自行设置用户名和密码，避免暴露手机号；隐私页新增修改/设置密码（无密码账号可用邮箱验证码设置）。",
-  "publishedAt": "2027-01-01T06:05:26Z"
+  "sha256": "e6506a14cbc3b62bce16a015486735a2736ef958999f5fa7192b04651775d91f",
+  "notes": "修复已登录邮箱账号设置/修改密码；Pages 短 ID 与旧链接兼容；APK/EXE 使用内置完整源码。",
+  "publishedAt": "2027-01-01T09:57:05Z"
 }
