@@ -147,9 +147,15 @@ cp -L "$NODE_SRC" "$OUT/libghnode.so"
 
 chmod 755 "$OUT/libghnode.so"
 
-# 收集共享库、规范化文件名、修补 NEEDED/RUNPATH，全部在 Python 中完成，
-# 避免 shell sed 对 libc++_shared.so 这类名字产生 .so.so。
-python3 - "$ROOT" "$OUT" <<'PY'
+# 关键：不能把 libcrypto.so.4 / libicuuc.so.79 改成无版本号的 libcrypto.so。
+# ELF 的 DT_NEEDED 与 .gnu.version_r 会按原始 SONAME/版本文件名匹配；patchelf 只改
+# NEEDED 字符串会在华为 linker 上报 “cannot find libcrypto.so from verneed”。
+# 因此实体库以 AGP 一定会打包的 libgh_*.so 名称放入 jniLibs，同时生成清单；
+# App 首次启动时在可写目录创建“原始 SONAME -> nativeLibraryDir 实体库”的符号链接，
+# 再通过 LD_LIBRARY_PATH 指向该链接目录。
+ASSETS="$HERE/app/src/main/assets"
+mkdir -p "$ASSETS"
+python3 - "$ROOT" "$OUT" "$ASSETS/termux-runtime.properties" <<'PY'
 import hashlib
 import re
 import shutil
@@ -159,71 +165,78 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 out = Path(sys.argv[2])
+manifest_path = Path(sys.argv[3])
 out.mkdir(parents=True, exist_ok=True)
 
-def canonical_lib_name(name: str):
-    if not name.startswith('lib') or '.so' not in name:
-        return None
-    # libfoo.so.79 / libfoo-1.2.so.3 / libc++_shared.so -> libfoo.so
-    m = re.match(r'^(lib.+?)\.so(?:\..*)?$', name)
-    return (m.group(1) + '.so') if m else None
+for old in out.glob('*'):
+    if old.is_file() or old.is_symlink():
+        old.unlink()
 
-copied = {}
-for f in root.rglob('usr/lib/**/*'):
-    if not f.is_file():
-        continue
-    canon = canonical_lib_name(f.name)
-    if canon is None:
-        continue
-    dst = out / canon
-    if dst.exists():
-        same = (f.stat().st_size == dst.stat().st_size and
-                hashlib.sha256(f.read_bytes()).digest() ==
-                hashlib.sha256(dst.read_bytes()).digest())
-        if not same:
-            print(f'警告：{canon} 存在不同内容，保留先复制版本：{f}', file=sys.stderr)
-        continue
-    shutil.copy2(f, dst)
-    dst.chmod(0o644)
+node_srcs = list(root.glob('*/data/data/com.termux/files/usr/bin/node'))
+if not node_srcs:
+    raise SystemExit('node binary not found in extracted Termux root')
+shutil.copy2(node_srcs[0], out / 'libghnode.so')
+(out / 'libghnode.so').chmod(0o755)
 
-elfs = [p for p in out.iterdir() if p.is_file() and p.name.startswith('lib')]
-
-def readelf_dynamic(path: Path):
+def soname_of(path: Path):
     try:
         text = subprocess.check_output(
             ['readelf', '-d', str(path)], stderr=subprocess.DEVNULL, text=True)
     except subprocess.CalledProcessError:
-        return [], None
-    needed = re.findall(r'\(NEEDED\).*\[([^\]]+)\]', text)
-    soname = re.search(r'\(SONAME\).*\[([^\]]+)\]', text)
-    return needed, soname.group(1) if soname else None
+        return None
+    m = re.search(r'\(SONAME\).*\[([^\]]+)\]', text)
+    return m.group(1) if m else None
 
-name_map = {}
-for p in elfs:
-    needed, soname = readelf_dynamic(p)
-    names = {p.name}
-    if soname:
-        names.add(soname)
-    # 同时把 libfoo.so.79 这类版本名映射到 libfoo.so。
-    m = re.match(r'^(lib.+?)\.so(?:\..*)?$', p.name)
-    if m:
-        names.add(m.group(1) + '.so')
-    for name in names:
-        name_map.setdefault(name, p.name)
+def packaged_name(key: str):
+    safe = re.sub(r'[^A-Za-z0-9_]', '_', key)
+    return f'libgh_{safe}.so'
 
-for p in elfs:
-    needed, _ = readelf_dynamic(p)
-    for old in needed:
-        new = name_map.get(old)
-        if new and new != old:
-            subprocess.run(['patchelf', '--replace-needed', old, new, str(p)],
-                           check=False)
-    # $ORIGIN 让 linker 从 APK nativeLibraryDir 解析同目录依赖。
-    subprocess.run(['patchelf', '--set-rpath', '$ORIGIN', str(p)], check=False)
+# content hash -> APK 内实体文件名；同一 inode 的多个符号链接只复制一次。
+content_to_packaged = {}
+# 原始文件名/SONAME -> APK 内实体文件名。
+manifest = {}
 
-print(f'>> prepared {len(elfs)} ELF files in {out}')
-for p in sorted(out.iterdir()):
-    print(p.name, p.stat().st_size)
+lib_dirs = list(root.glob('*/data/data/com.termux/files/usr/lib'))
+for lib_dir in lib_dirs:
+    for entry in lib_dir.iterdir():
+        if not entry.name.startswith('lib') or '.so' not in entry.name:
+            continue
+        if not entry.exists() or not entry.is_file():
+            continue
+        data = entry.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        packaged = content_to_packaged.get(digest)
+        if packaged is None:
+            soname = soname_of(entry) or entry.name
+            packaged = packaged_name(soname)
+            # 不同主版本可能被清洗成同名时，用内容短哈希消歧。
+            if (out / packaged).exists():
+                existing = hashlib.sha256((out / packaged).read_bytes()).hexdigest()
+                if existing != digest:
+                    packaged = packaged_name(soname + '_' + digest[:8])
+            shutil.copy2(entry, out / packaged)
+            (out / packaged).chmod(0o644)
+            content_to_packaged[digest] = packaged
+            print(f'>> package {entry.name} ({len(data)} bytes) as {packaged}')
+
+        manifest[entry.name] = packaged
+        soname = soname_of(entry)
+        if soname:
+            manifest[soname] = packaged
+
+# Node 自身也允许通过原始名/固定名映射，虽然 Java 直接执行 libghnode.so。
+manifest['node'] = 'libghnode.so'
+
+lines = [
+    '# Auto-generated by fetch-termux-node.sh. Do not edit by hand.',
+    '# original Termux SONAME/file name -> packaged file in nativeLibraryDir.',
+]
+for key in sorted(manifest):
+    lines.append(f'{key}={manifest[key]}')
+manifest_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+print(f'>> prepared {len(content_to_packaged)} unique ELF files in {out}')
+print(f'>> manifest {manifest_path} ({len(manifest)} names)')
 PY
 
 echo ">> 完成：$OUT"

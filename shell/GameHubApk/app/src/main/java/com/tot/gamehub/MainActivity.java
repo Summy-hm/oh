@@ -34,6 +34,7 @@ import java.net.Socket;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
@@ -42,7 +43,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.8";
+    private static final String BUILTIN_VERSION = "2.13.9";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -256,41 +257,23 @@ public class MainActivity extends Activity {
                 throw new java.io.IOException("内置 Node 运行时缺失：" + nodeBin);
             }
 
+            File linkDir = prepareRuntimeLinks(nativeDir);
             appendChildLog(childLog, "\n===== session " + new java.util.Date() + " =====\n");
             CmdResult directVersion = runNodeQuick(
-                    Arrays.asList(nodeBin.getAbsolutePath(), "--version"), nativeDir);
-            appendChildLog(childLog, "preflight direct exit=" + directVersion.code
+                    Arrays.asList(nodeBin.getAbsolutePath(), "--version"),
+                    nativeDir, linkDir);
+            appendChildLog(childLog, "preflight exit=" + directVersion.code
                     + " timeout=" + directVersion.timeout + "\n" + directVersion.output + "\n");
-            blog("node preflight direct code=" + directVersion.code
+            blog("node preflight code=" + directVersion.code
                     + " out=" + oneLine(directVersion.output, 500));
 
-            boolean useLinker = directVersion.code != 0;
-            String linkerPath = "/system/bin/linker64";
-            if (useLinker && new File(linkerPath).exists()) {
-                CmdResult linkerVersion = runNodeQuick(Arrays.asList(
-                        linkerPath, "--library-path", nativeDir.getAbsolutePath(),
-                        nodeBin.getAbsolutePath(), "--version"), nativeDir);
-                appendChildLog(childLog, "preflight linker exit=" + linkerVersion.code
-                        + " timeout=" + linkerVersion.timeout + "\n" + linkerVersion.output + "\n");
-                blog("node preflight linker code=" + linkerVersion.code
-                        + " out=" + oneLine(linkerVersion.output, 500));
-                if (linkerVersion.code == 0) useLinker = true;
-            }
-
-            List<String> serverCmd;
-            if (useLinker && new File(linkerPath).exists()) {
-                serverCmd = Arrays.asList(
-                        linkerPath, "--library-path", nativeDir.getAbsolutePath(),
-                        nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
-            } else {
-                serverCmd = Arrays.asList(
-                        nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
-            }
+            List<String> serverCmd = Arrays.asList(
+                    nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
 
             ProcessBuilder pb = new ProcessBuilder(serverCmd);
-            configureNodeEnv(pb, nativeDir);
+            configureNodeEnv(pb, nativeDir, linkDir);
             appendChildLog(childLog, "start cmd=" + serverCmd + "\n");
-            blog("starting node: " + (useLinker ? "linker64 " : "direct ") + serverJs.getName());
+            blog("starting node direct: " + serverJs.getName());
             Process nodeProcess = pb.start();
             blog("external node process started");
 
@@ -332,7 +315,48 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void configureNodeEnv(ProcessBuilder pb, File nativeDir) {
+    private File prepareRuntimeLinks(File nativeDir) throws Exception {
+        File linkDir = new File(getFilesDir(), "termux-libs");
+        if (!linkDir.exists() && !linkDir.mkdirs()) {
+            throw new java.io.IOException("无法创建运行时库链接目录：" + linkDir);
+        }
+
+        Properties props = new Properties();
+        try (InputStream in = getAssets().open("termux-runtime.properties")) {
+            props.load(in);
+        }
+
+        for (String originalName : props.stringPropertyNames()) {
+            if ("node".equals(originalName)) continue;
+            String packagedName = props.getProperty(originalName);
+            File target = new File(nativeDir, packagedName);
+            File link = new File(linkDir, originalName);
+            String targetPath = target.getAbsolutePath();
+
+            if (!target.exists()) {
+                blog("runtime library target missing: " + targetPath);
+                continue;
+            }
+
+            boolean same = false;
+            boolean isSymlink = false;
+            try {
+                String current = android.system.Os.readlink(link.getAbsolutePath());
+                isSymlink = true;
+                same = targetPath.equals(current);
+            } catch (Throwable ignored) {
+                // 不是符号链接时 readlink 会抛异常；下面按普通文件/目录处理。
+            }
+            if (!same) {
+                if (link.exists() || isSymlink) link.delete();
+                android.system.Os.symlink(targetPath, link.getAbsolutePath());
+            }
+        }
+        blog("runtime linkDir=" + linkDir.getAbsolutePath());
+        return linkDir;
+    }
+
+    private void configureNodeEnv(ProcessBuilder pb, File nativeDir, File linkDir) {
         pb.directory(dataDir);
         pb.redirectErrorStream(true);
         Map<String, String> env = pb.environment();
@@ -341,7 +365,8 @@ public class MainActivity extends Activity {
         env.put("NODE_ENV", "production");
         env.put("HOME", getFilesDir().getAbsolutePath());
         env.put("TMPDIR", getCacheDir().getAbsolutePath());
-        env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
+        env.put("LD_LIBRARY_PATH",
+                linkDir.getAbsolutePath() + File.pathSeparator + nativeDir.getAbsolutePath());
         env.put("GAMEHUB_NODE_RUNTIME", "termux-bionic-process");
     }
 
@@ -351,9 +376,9 @@ public class MainActivity extends Activity {
         String output = "";
     }
 
-    private CmdResult runNodeQuick(List<String> cmd, File nativeDir) throws Exception {
+    private CmdResult runNodeQuick(List<String> cmd, File nativeDir, File linkDir) throws Exception {
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        configureNodeEnv(pb, nativeDir);
+        configureNodeEnv(pb, nativeDir, linkDir);
         Process p = pb.start();
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
