@@ -1724,6 +1724,28 @@ function normalizePhone(v) {
   return String(v || '').replace(/[^\d]/g, '');
 }
 
+async function sendSmsCode(phone, code, purpose) {
+  const url = process.env.SMS_WEBHOOK_URL || process.env.SMS_WEBHOOK || '';
+  if (!url) {
+    throw new Error('服务器尚未配置短信发送通道（SMS_WEBHOOK_URL），手机验证码不能显示在接口或页面上');
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.SMS_WEBHOOK_TOKEN) headers.Authorization = 'Bearer ' + process.env.SMS_WEBHOOK_TOKEN;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ phone, code, purpose: purpose || 'login', sign: process.env.SMS_SIGN || 'GameHub' }),
+    signal: AbortSignal.timeout(8000)
+  });
+  let data = {};
+  const text = await resp.text();
+  try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text.slice(0, 200) }; }
+  if (!resp.ok || data.ok === false) {
+    throw new Error(data.message || data.error || ('短信通道请求失败（HTTP ' + resp.status + '）'));
+  }
+  return { sent: true };
+}
+
 function validUsername(name) {
   return /^[a-zA-Z0-9_\u4e00-\u9fa5]{3,20}$/.test(String(name || ''));
 }
@@ -1791,47 +1813,80 @@ async function handleApi(req, res, pathname) {
     const emailCode = String(body.emailCode || '').replace(/\D/g, '');
     const phone = normalizePhone(body.phone);
     const phoneCode = String(body.phoneCode || '').replace(/\D/g, '');
+    const contactType = body.contactType === 'phone' ? 'phone' : 'email';
+    const inferredType = email ? 'email' : (phone ? 'phone' : 'password');
+    const regType = ['email', 'phone', 'password'].includes(body.regType) ? body.regType : inferredType;
+    const needEmail = regType === 'email' || (regType === 'password' && contactType === 'email');
+    const needPhone = regType === 'phone' || (regType === 'password' && contactType === 'phone');
+
     if (!/^[a-zA-Z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) {
       return sendJSON(res, 400, { ok: false, message: '账号名为 3-20 位，支持中英文、数字、下划线' });
     }
-    if (password.length < 6 || password.length > 64) return sendJSON(res, 400, { ok: false, message: '密码长度需在 6-64 位之间' });
+    if (password && (password.length < 6 || password.length > 64)) {
+      return sendJSON(res, 400, { ok: false, message: '密码长度需在 6-64 位之间' });
+    }
+    if (regType === 'password' && !password) {
+      return sendJSON(res, 400, { ok: false, message: '账密注册必须设置密码' });
+    }
     if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
       return sendJSON(res, 409, { ok: false, message: '该账号名已被注册' });
     }
-    /* 免授权码注册：不再要求 SMTP 服务授权码，只校验邮箱验证码。 */
-    /* 邮箱：格式 + 白名单 + 未被占用 + 验证码 */
-    if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
-    if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱只支持 139.com / 163.com / qq.com / outlook.com' });
-    if (emailLookup(email)) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录即可' });
-    const er = EMAIL_CODES.get(email);
-    if (!er || er.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
-    if (er.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '邮箱验证码错太多次，重新获取' }); }
-    /* login 码也允许：仅用于“邮箱登录时发现未注册”的补注册流程；
-       上面已确认该邮箱没有被注册（已注册会先返回 409），不会覆盖老账号。 */
-    if (!['register', 'bind', 'login'].includes(er.purpose)) return sendJSON(res, 400, { ok: false, message: '这个验证码不能用来注册，重新获取' });
-    if (er.code !== emailCode) { er.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
-    /* 手机号可选：不填就不绑手机；填了才校验格式与占用，验证码填了才验，不填记为未验证 */
-    let phoneVerified = false;
-    if (phone) {
-      if (!PHONE_RE.test(phone)) return sendJSON(res, 400, { ok: false, message: '手机号格式不对（11 位大陆号码），不想填就留空' });
-      if (phoneLookup(phone)) return sendJSON(res, 409, { ok: false, message: '这个手机号已经注册过了，直接登录即可' });
-      if (phoneCode) {
-        const pr = PHONE_CODES.get(phone);
-        if (!pr || pr.exp < now()) return sendJSON(res, 400, { ok: false, message: '手机验证码过期了，重新获取' });
-        if (pr.tries >= 5) { PHONE_CODES.delete(phone); return sendJSON(res, 429, { ok: false, message: '手机验证码错太多次，重新获取' }); }
-        if (pr.bindUserId) return sendJSON(res, 400, { ok: false, message: '这个验证码是给绑定用的，重新获取' });
-        if (pr.code !== phoneCode) { pr.tries += 1; return sendJSON(res, 400, { ok: false, message: '手机验证码不对' }); }
-        phoneVerified = true;
-      }
+
+    let verifiedEmail = '';
+    let verifiedPhone = '';
+
+    if (needEmail) {
+      if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
+      if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱只支持 139.com / 163.com / qq.com / outlook.com' });
+      if (emailLookup(email)) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录即可' });
+      const er = EMAIL_CODES.get(email);
+      if (!er || er.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
+      if (er.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '邮箱验证码错太多次，重新获取' }); }
+      /* login 码允许用于“邮箱登录时发现未注册”的补注册流程；邮箱未被占用，不会覆盖老账号。 */
+      if (!['register', 'bind', 'login'].includes(er.purpose)) return sendJSON(res, 400, { ok: false, message: '这个验证码不能用来注册，重新获取' });
+      if (er.code !== emailCode) { er.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
+      verifiedEmail = email;
     }
-    EMAIL_CODES.delete(email);
-    if (phone) PHONE_CODES.delete(phone);
-    const { salt, hash } = hashPassword(password);
-    const user = normalizeUser({
-      id: uid(), username, salt, hash, createdAt: nowISO(),
-      email, phone, phoneVerified,
+
+    if (needPhone) {
+      if (!PHONE_RE.test(phone)) return sendJSON(res, 400, { ok: false, message: '请填写正确的 11 位手机号' });
+      if (phoneLookup(phone)) return sendJSON(res, 409, { ok: false, message: '这个手机号已经注册过了，直接登录即可' });
+      const pr = PHONE_CODES.get(phone);
+      if (!pr || pr.exp < now()) return sendJSON(res, 400, { ok: false, message: '手机验证码过期了，重新获取' });
+      if (pr.tries >= 5) { PHONE_CODES.delete(phone); return sendJSON(res, 429, { ok: false, message: '手机验证码错太多次，重新获取' }); }
+      if (pr.bindUserId) return sendJSON(res, 400, { ok: false, message: '这个验证码是给已登录账号绑定用的，请重新获取注册验证码' });
+      if (!['register', 'login', 'contact'].includes(pr.purpose || 'register')) {
+        return sendJSON(res, 400, { ok: false, message: '这个手机验证码不能用于注册，重新获取' });
+      }
+      if (pr.code !== phoneCode) { pr.tries += 1; return sendJSON(res, 400, { ok: false, message: '手机验证码不对' }); }
+      verifiedPhone = phone;
+    }
+
+    if (!verifiedEmail && !verifiedPhone) {
+      return sendJSON(res, 400, { ok: false, code: 'contact_required', message: '账密注册必须绑定并验证手机号或邮箱中的一种' });
+    }
+
+    if (verifiedEmail) EMAIL_CODES.delete(verifiedEmail);
+    if (verifiedPhone) PHONE_CODES.delete(verifiedPhone);
+
+    const userData = {
+      id: uid(), username, createdAt: nowISO(),
+      email: verifiedEmail, phone: verifiedPhone, phoneVerified: !!verifiedPhone,
       role: db.users.length === 0 ? 'admin' : 'user'
-    });
+    };
+    if (password) {
+      const { salt, hash } = hashPassword(password);
+      userData.salt = salt;
+      userData.hash = hash;
+    } else {
+      /* 手机/邮箱验证码注册可以暂不设置密码；写入随机不可登录密码并标记 hasPassword=false。 */
+      const randomPw = crypto.randomBytes(24).toString('hex');
+      const { salt, hash } = hashPassword(randomPw);
+      userData.salt = salt;
+      userData.hash = hash;
+      userData.hasPassword = false;
+    }
+    const user = normalizeUser(userData);
     ensureCodes(user);
     db.users.push(user);
     saveDB();
@@ -2040,22 +2095,16 @@ async function handleApi(req, res, pathname) {
     const occupied = phoneLookup(phone);
     if (occupied && occupied.id !== viewer.id) return sendJSON(res, 409, { ok: false, message: '这个手机号已经绑了别的账号' });
     const code = String(crypto.randomInt(100000, 1000000));
-    PHONE_CODES.set(phone, { code, exp: now() + 300e3, username: viewer.username, tries: 0, bindUserId: viewer.id });
+    PHONE_CODES.set(phone, { code, exp: now() + 300e3, username: viewer.username, tries: 0, purpose: 'bind', bindUserId: viewer.id });
     const masked = phone.slice(0, 3) + '****' + phone.slice(-4);
-    if (process.env.SMS_WEBHOOK) {
-      try {
-        await fetch(process.env.SMS_WEBHOOK, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone, code, sign: process.env.SMS_SIGN || 'GameHub' }),
-          signal: AbortSignal.timeout(6000)
-        });
-        return sendJSON(res, 200, { ok: true, sent: true, dev: false, message: '验证码已发送到 ' + masked });
-      } catch (err) {
-        console.error('[sms]', err.message);
-      }
+    try {
+      await sendSmsCode(phone, code, 'bind');
+      return sendJSON(res, 200, { ok: true, sent: true, message: '验证码已通过短信发送到 ' + masked });
+    } catch (err) {
+      PHONE_CODES.delete(phone);
+      console.error('[sms]', err.message);
+      return sendJSON(res, 502, { ok: false, code: 'sms_send_failed', message: err.message });
     }
-    return sendJSON(res, 200, { ok: true, sent: false, dev: true, code, message: '暂未接短信通道，验证码直接给你：' + code });
   }
 
   if (pathname === '/api/account/phone/bind' && method === 'POST') {
@@ -2493,26 +2542,18 @@ async function handleApi(req, res, pathname) {
         return sendJSON(res, 409, { ok: false, message: '这个用户名已被占用，换一个' });
       }
     }
+    const purpose = body.purpose === 'register' || body.purpose === 'contact' ? body.purpose : 'login';
     const code = String(crypto.randomInt(100000, 1000000));
-    PHONE_CODES.set(phone, { code, exp: now() + 300e3, username, tries: 0 });
+    PHONE_CODES.set(phone, { code, exp: now() + 300e3, username, tries: 0, purpose });
     const masked = phone.slice(0, 3) + '****' + phone.slice(-4);
-    if (process.env.SMS_WEBHOOK) {
-      try {
-        await fetch(process.env.SMS_WEBHOOK, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone, code, sign: process.env.SMS_SIGN || 'GameHub' }),
-          signal: AbortSignal.timeout(6000)
-        });
-        return sendJSON(res, 200, { ok: true, sent: true, dev: false, message: '验证码已发送到 ' + masked });
-      } catch (err) {
-        console.error('[sms]', err.message);
-      }
+    try {
+      await sendSmsCode(phone, code, purpose);
+      return sendJSON(res, 200, { ok: true, sent: true, message: '验证码已通过短信发送到 ' + masked });
+    } catch (err) {
+      PHONE_CODES.delete(phone);
+      console.error('[sms]', err.message);
+      return sendJSON(res, 502, { ok: false, code: 'sms_send_failed', message: err.message });
     }
-    return sendJSON(res, 200, {
-      ok: true, sent: false, dev: true, code,
-      message: '暂未接短信通道，验证码直接给你：' + code + '（5 分钟内有效）'
-    });
   }
 
   if (pathname === '/api/phone/login' && method === 'POST') {

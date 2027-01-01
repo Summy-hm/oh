@@ -604,6 +604,15 @@
       </div>
       <div id="authError" class="form-error"></div>
       <form id="authForm" autocomplete="on">
+        <div class="seg hidden" id="regTypeRow" data-reg>
+          <button class="active" data-rtype="email" type="button">邮箱注册</button>
+          <button data-rtype="phone" type="button">手机号注册</button>
+          <button data-rtype="password" type="button">账密注册</button>
+        </div>
+        <div class="seg hidden" id="regContactRow" data-reg>
+          <button class="active" data-contact="email" type="button">绑定邮箱</button>
+          <button data-contact="phone" type="button">绑定手机号</button>
+        </div>
         <div class="seg" id="loginMethodRow">
           <button id="lmPwd" class="active" type="button">账密登录</button>
           <button id="lmEmail" type="button">邮箱验证码登录</button>
@@ -653,24 +662,24 @@
           <input id="regEmailCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" autocomplete="one-time-code" />
         </div>
         <div class="field hidden" data-reg id="regPhoneField">
-          <label for="regPhone">手机号 <span class="opt-tag">选填</span></label>
+          <label for="regPhone" id="regPhoneLabel">手机号</label>
           <div class="phone-line">
-            <input id="regPhone" type="tel" inputmode="numeric" maxlength="11" placeholder="不想填就留空" autocomplete="tel" />
+            <input id="regPhone" type="tel" inputmode="numeric" maxlength="11" placeholder="11 位手机号" autocomplete="tel" />
             <button class="btn btn-ghost" id="regPhoneSend" type="button">获取验证码</button>
           </div>
         </div>
         <div class="field hidden" data-reg id="regPhoneCodeField">
-          <label for="regPhoneCode">手机验证码 <span class="opt-tag">选填</span></label>
-          <input id="regPhoneCode" type="text" inputmode="numeric" maxlength="6" placeholder="填了手机号才用得上，也可以不填" />
+          <label for="regPhoneCode">手机验证码</label>
+          <input id="regPhoneCode" type="text" inputmode="numeric" maxlength="6" placeholder="短信里的 6 位验证码" autocomplete="one-time-code" />
         </div>
         <button class="btn btn-primary" id="authSubmit" type="submit" style="width:100%;padding:13px">进入 GameHub</button>
-        <button class="link-btn" id="forgotBtn" type="button">忘记密码？用修复代码重置</button>
+        <button class="link-btn" id="forgotBtn" type="button">忘记密码？用密码恢复码重置</button>
       </form>
       <div class="reset-box hidden" id="resetBox">
-        <p class="hint">输入账号名、创建令牌时给你的修复代码，以及新密码。</p>
+        <p class="hint">输入账号名、密码恢复码（原修复代码）和新密码。</p>
         <div class="field"><label for="rsUser">账号名</label>
           <input id="rsUser" type="text" maxlength="20" placeholder="你的账号名" /></div>
-        <div class="field"><label for="rsCode">修复代码</label>
+        <div class="field"><label for="rsCode">密码恢复码</label>
           <input id="rsCode" type="text" placeholder="形如 B114-D5C2-1CA3-BA6B" autocomplete="off" spellcheck="false" /></div>
         <div class="field"><label for="rsPass">新密码</label>
           <input id="rsPass" type="password" maxlength="64" placeholder="至少 6 位" autocomplete="new-password" /></div>
@@ -678,7 +687,7 @@
         <button class="link-btn" id="rsCancel" type="button">返回登录</button>
       </div>
       <div class="twofa-box hidden" id="twofaBox">
-        <p class="hint" style="margin:0 0 10px">这个账号启用了登录验证（双因数）：输入手机安全中心里的 6 位验证码，或者用恢复代码。</p>
+        <p class="hint" style="margin:0 0 10px">这个账号启用了登录验证（2FA）：输入手机安全中心里的 6 位验证码，或者用 2FA 恢复码。</p>
         <div class="field">
           <label for="tfCode">验证码</label>
           <input id="tfCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字，明文方便核对" autocomplete="one-time-code" />
@@ -686,9 +695,9 @@
         <button class="btn btn-primary" id="tfGo" type="button" style="width:100%;padding:12px">验证并登录</button>
         <button class="link-btn" id="tfQrBtn" type="button">扫不了手机？点这里显示二维码</button>
         <div id="tfQrWrap" style="margin:8px 0"></div>
-        <button class="link-btn" id="tfUseRec" type="button">忘记验证码 / 扫不了二维码？用恢复代码</button>
+        <button class="link-btn" id="tfUseRec" type="button">忘记验证码 / 扫不了二维码？用 2FA 恢复码</button>
         <div class="field hidden" id="tfRecField">
-          <label for="tfRec">恢复代码</label>
+          <label for="tfRec">2FA 恢复码</label>
           <input id="tfRec" type="text" placeholder="形如 ABCD-EFGH-JKLM" autocomplete="off" spellcheck="false" />
         </div>
         <button class="btn btn-ghost hidden" id="tfRecGo" type="button" style="width:100%;padding:12px">用恢复代码登录</button>
@@ -777,7 +786,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101c';
+  const BUILD_TAG = '20270101d';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -1085,6 +1094,30 @@
     $('authError').classList.remove('show');
   }
 
+  function setRegType(type, contactType) {
+    state.regType = ['email', 'phone', 'password'].includes(type) ? type : (state.regType || 'email');
+    state.regContact = contactType || state.regContact || 'email';
+    document.querySelectorAll('[data-rtype]').forEach((b) => b.classList.toggle('active', b.dataset.rtype === state.regType));
+    document.querySelectorAll('[data-contact]').forEach((b) => b.classList.toggle('active', b.dataset.contact === state.regContact));
+
+    const useEmail = state.regType === 'email' || (state.regType === 'password' && state.regContact === 'email');
+    const usePhone = state.regType === 'phone' || (state.regType === 'password' && state.regContact === 'phone');
+    const show = (id, on) => { const el = $(id); if (el) el.classList.toggle('hidden', !on); };
+
+    show('regContactRow', state.regType === 'password');
+    show('regCodeField', useEmail);
+    show('regEmailField', useEmail);
+    show('regEmailCodeField', useEmail);
+    show('regPhoneField', usePhone);
+    show('regPhoneCodeField', usePhone);
+
+    const pwLabel = document.querySelector('label[for="password"]');
+    if (pwLabel) pwLabel.innerHTML = state.regType === 'password' ? '密码' : '密码 <span class="opt-tag">选填，不填可用验证码登录</span>';
+    $('password').placeholder = state.regType === 'password' ? '至少 6 位' : '选填；至少 6 位，不填则用邮箱/短信验证码登录';
+    $('confirmField').classList.toggle('hidden', state.regType !== 'password' && !$('password').value);
+    $('authSubmit').textContent = state.regType === 'phone' ? '注册并进入' : '注册并进入';
+  }
+
   function setAuthMode(mode) {
     state.authMode = mode;
     const isLogin = mode === 'login';
@@ -1106,19 +1139,20 @@
       $('lgRegCodeField').classList.add('hidden');
       $('username').closest('.field').classList.remove('hidden');
       $('password').closest('.field').classList.remove('hidden');
-      api('/api/register/mode').then(() => {
-        const el = $('regCodeField');
-        if (el) el.classList.remove('hidden');
-      }).catch(() => {
-        const el = $('regCodeField');
-        if (el) el.classList.remove('hidden');
-      });
+      setRegType(state.regType || 'email', state.regContact || 'email');
     }
   }
 
   $('tabLogin').addEventListener('click', () => setAuthMode('login'));
   $('tabRegister').addEventListener('click', () => setAuthMode('register'));
   $('switchBtn').addEventListener('click', () => setAuthMode(state.authMode === 'login' ? 'register' : 'login'));
+  document.querySelectorAll('[data-rtype]').forEach((b) => b.addEventListener('click', () => setRegType(b.dataset.rtype)));
+  document.querySelectorAll('[data-contact]').forEach((b) => b.addEventListener('click', () => setRegType('password', b.dataset.contact)));
+  $('password').addEventListener('input', () => {
+    if (state.authMode === 'register' && state.regType !== 'password') {
+      $('confirmField').classList.toggle('hidden', !$('password').value);
+    }
+  });
 
   /* 服务授权码（= 邮箱 SMTP 授权码）说明弹窗 */
   function openRegCodeInfo() {
@@ -1214,13 +1248,13 @@
     if (phoneBtn) phoneBtn.addEventListener('click', async () => {
       const phone = ($('regPhone').value || '').replace(/\D/g, '');
       const username = ($('username').value || '').trim();
-      if (!phone) return toast('手机号可以不填，要填就填 11 位大陆号码', 'err');
-      if (!/^1[3-9]\d{9}$/.test(phone)) return toast('手机号要 11 位', 'err');
+      if (!/^[a-zA-Z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) return toast('先填 3-20 位账号名，再获取短信验证码', 'err');
+      if (!/^1[3-9]\d{9}$/.test(phone)) return toast('请填正确的 11 位手机号', 'err');
       phoneBtn.disabled = true;
       try {
-        const d = await api('/api/phone/code', { method: 'POST', body: { phone, username } });
-        toast(d.message);
-        if (d.dev && d.code) $('regPhoneCode').value = d.code;
+        const purpose = state.regType === 'password' ? 'contact' : 'register';
+        const d = await api('/api/phone/code', { method: 'POST', body: { phone, username, purpose } });
+        toast(d.message || '短信已发送', 'ok');
       } catch (err) { toast(err.message, 'err'); }
       finally { setTimeout(() => { phoneBtn.disabled = false; }, 4000); }
     });
@@ -1272,27 +1306,45 @@
     const username = $('username').value.trim();
     const password = $('password').value;
     if (!username) return (errBox.textContent = '请填写账号名', errBox.classList.add('show'));
-    if (!password) return (errBox.textContent = '请填写密码', errBox.classList.add('show'));
-    if (state.authMode === 'register' && password !== $('confirm').value) {
-      return (errBox.textContent = '两次输入的密码不一致', errBox.classList.add('show'));
+    if (state.authMode === 'login' && !password) return (errBox.textContent = '请填写密码', errBox.classList.add('show'));
+    if (state.authMode === 'register') {
+      const regType = state.regType || 'email';
+      if (regType === 'password' && password.length < 6) {
+        return (errBox.textContent = '账密注册必须设置至少 6 位密码', errBox.classList.add('show'));
+      }
+      if (password && password !== $('confirm').value) {
+        return (errBox.textContent = '两次输入的密码不一致', errBox.classList.add('show'));
+      }
     }
     const btn = $('authSubmit');
     btn.disabled = true;
     try {
+      let payload = { username, password };
       if (state.authMode === 'register') {
+        const regType = state.regType || 'email';
+        const contactType = state.regContact || 'email';
         const email = ($('regEmail').value || '').trim();
         const emailCode = ($('regEmailCode').value || '').replace(/\D/g, '');
         const phone = ($('regPhone').value || '').replace(/\D/g, '');
-        let phoneCode = ($('regPhoneCode').value || '').replace(/\D/g, '');
-        if (!email) return (errBox.textContent = '注册要填邮箱', errBox.classList.add('show'));
-        if (emailCode.length !== 6) return (errBox.textContent = '填页面显示的 6 位验证码', errBox.classList.add('show'));
-        if (phone && !/^1[3-9]\d{9}$/.test(phone)) return (errBox.textContent = '手机号要 11 位，不填就清空这一栏', errBox.classList.add('show'));
-        if (phoneCode && phoneCode.length !== 6) return (errBox.textContent = '手机验证码是 6 位数字', errBox.classList.add('show'));
-        if (phoneCode && !phone) return (errBox.textContent = '填了手机验证码，上面把手机号也填一下', errBox.classList.add('show'));
-        phoneCode = phone ? phoneCode : '';
-        var payload = { username, password, email, emailCode, phone, phoneCode };
+        const phoneCode = ($('regPhoneCode').value || '').replace(/\D/g, '');
+        const useEmail = regType === 'email' || (regType === 'password' && contactType === 'email');
+        const usePhone = regType === 'phone' || (regType === 'password' && contactType === 'phone');
+
+        payload = { username, password, regType, contactType };
+        if (useEmail) {
+          if (!email) return (errBox.textContent = '请填写邮箱', errBox.classList.add('show'));
+          if (emailCode.length !== 6) return (errBox.textContent = '填写邮箱收到的 6 位验证码', errBox.classList.add('show'));
+          payload.email = email;
+          payload.emailCode = emailCode;
+        }
+        if (usePhone) {
+          if (!/^1[3-9]\d{9}$/.test(phone)) return (errBox.textContent = '请填写正确的 11 位手机号', errBox.classList.add('show'));
+          if (phoneCode.length !== 6) return (errBox.textContent = '填写短信收到的 6 位验证码', errBox.classList.add('show'));
+          payload.phone = phone;
+          payload.phoneCode = phoneCode;
+        }
       }
-      const data = await api(state.authMode === 'login' ? '/api/login' : '/api/register', { method: 'POST', body: payload || { username, password } });
+      const data = await api(state.authMode === 'login' ? '/api/login' : '/api/register', { method: 'POST', body: payload });
       if (data.twofa) {
         showTwofa(data.ticket, data.methods || {});
         return;
@@ -1709,11 +1761,7 @@
       const d = await r.json();
       if (!d.ok) throw new Error(d.message || '获取失败');
       $('authError').classList.remove('show');
-      $('pTip').textContent = d.message;
-      if (d.dev && d.code) {
-        $('pCode').value = d.code;
-        $('pTip').textContent = d.message + '（已自动填好，直接点登录）';
-      }
+      $('pTip').textContent = d.message || '短信已发送';
       let left = 60;
       const timer = setInterval(() => {
         left -= 1;
@@ -2103,14 +2151,23 @@
         '</div>'
       : '';
 
-    const twofaRow = '<div class="acct-row" id="twofaRow"><b>登录验证（验证码）</b>' +
+    const passwordRow = row(
+      '登录密码',
+      me2.hasPassword === false ? '未设置，可用邮箱验证码设置' : '已设置',
+      '<button data-open-password type="button">' + (me2.hasPassword === false ? '设置密码' : '修改密码') + '</button>'
+    );
+    const recoveryRow = '<div class="acct-row"><b>密码恢复码</b>' +
+      '<span class="state" id="pwRecoveryState">忘记密码时重置；原“修复代码”</span>' +
+      '<button class="ghost" data-open-recovery type="button">管理恢复码</button></div>';
+
+    const twofaRow = '<div class="acct-row" id="twofaRow"><b>登录验证（2FA）</b>' +
       '<span class="state" id="twofaState">读取中…</span>' +
       '<span id="twofaActs"></span></div>';
 
     return '<div class="acct-card" id="acctCard">' +
       '<h3>账号与安全</h3>' +
-      '<p class="sub">绑定第三方账号和手机号后，下次可以直接用它们登录。开启登录验证后，登录还要再填一次手机上的验证码。</p>' +
-      emailRow + phoneRow + pRows + twofaRow + adminCfg +
+      '<p class="sub">管理绑定方式、登录密码、密码恢复码和登录验证。密码恢复码用于忘记密码时重置；2FA 恢复码用于登录二次验证。</p>' +
+      emailRow + phoneRow + pRows + passwordRow + recoveryRow + twofaRow + adminCfg +
       '</div>';
   }
 
@@ -2204,7 +2261,7 @@
           stateEl.textContent = '已启用（登录要验证码）';
           stateEl.style.color = '#3ddc97';
           acts.innerHTML =
-            '<button class="ghost" id="tfShow" type="button">看恢复代码</button> ' +
+            '<button class="ghost" id="tfShow" type="button">看2FA恢复码</button> ' +
             '<button class="ghost" id="tfRegen" type="button">重新生成</button> ' +
             '<button class="ghost" id="tfOff" type="button">关闭</button>';
         } else {
@@ -2339,6 +2396,7 @@
     }
 
     bindTwofaCard();
+    bindPasswordSecurityCard();
     bindSmtpCard();
 
     card.querySelectorAll('[data-cfg]').forEach((rowEl) => {
@@ -2362,6 +2420,215 @@
           btn.disabled = false;
         }
       });
+    });
+  }
+
+  function bindPasswordSecurityCard() {
+    const pwBtn = document.querySelector('[data-open-password]');
+    const rcBtn = document.querySelector('[data-open-recovery]');
+    if (!pwBtn && !rcBtn) return;
+
+    let securityData = null;
+    const stateEl = $('pwRecoveryState');
+
+    async function loadData() {
+      securityData = await api('/api/account/tokens');
+      if (stateEl) {
+        stateEl.textContent = securityData.hasRecovery
+          ? '已生成；明文只显示一次，可重新生成'
+          : '尚未生成，建议创建一串保存';
+      }
+      return securityData;
+    }
+
+    loadData().catch((err) => {
+      if (stateEl) stateEl.textContent = '读取状态失败';
+    });
+
+    if (pwBtn) pwBtn.addEventListener('click', async () => {
+      pwBtn.disabled = true;
+      try {
+        openPasswordSecurityModal(securityData || await loadData());
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        pwBtn.disabled = false;
+      }
+    });
+
+    if (rcBtn) rcBtn.addEventListener('click', async () => {
+      rcBtn.disabled = true;
+      try {
+        openRecoveryCodeModal(securityData || await loadData(), loadData);
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        rcBtn.disabled = false;
+      }
+    });
+  }
+
+  function openRecoveryCodeModal(data, reload) {
+    const hasPw = !!data.hasPassword;
+    const mask = tfModal(
+      '<h3>密码恢复码</h3>' +
+      '<p class="hint">它就是原来的“修复代码”。忘记密码时，在登录页点“忘记密码”，用这串码重置；重置后旧 API 令牌会失效。</p>' +
+      '<p class="hint">' + (data.hasRecovery ? '当前账号已有恢复码。服务器不保存可再次查看的明文；重新生成后旧码立即作废。' : '当前还没有恢复码，建议现在生成并复制保存。') + '</p>' +
+      (hasPw
+        ? '<div class="field"><label for="secRcPass">账号密码</label>' +
+          '<input id="secRcPass" type="password" autocomplete="current-password" placeholder="输入当前密码以验证身份" /></div>'
+        : '<p class="hint">这个账号尚未设置密码；若接口要求验证，请先用邮箱验证码设置密码。</p>') +
+      '<div id="secRcResult"></div>' +
+      '<p class="form-err" id="secRcErr"></p>' +
+      '<div class="bp-acts"><button class="btn btn-ghost" id="secRcCancel" type="button">关闭</button>' +
+      '<button class="btn btn-primary" id="secRcGen" type="button">' + (data.hasRecovery ? '重新生成恢复码' : '生成恢复码') + '</button></div>'
+    );
+
+    const result = mask.querySelector('#secRcResult');
+    const errBox = mask.querySelector('#secRcErr');
+    mask.querySelector('#secRcCancel').addEventListener('click', () => mask.remove());
+
+    function showCode(code) {
+      result.innerHTML =
+        '<div class="token-once"><div class="once-label">新的密码恢复码 · 只显示这一次，请立即复制</div>' +
+        '<div class="once-value mono">' + esc(code) + '</div>' +
+        '<button class="mini" id="secRcCopy" type="button">复制</button></div>';
+      result.querySelector('#secRcCopy').addEventListener('click', () => copyText(code));
+    }
+
+    mask.querySelector('#secRcGen').addEventListener('click', async () => {
+      const password = hasPw ? mask.querySelector('#secRcPass').value : '';
+      errBox.textContent = '';
+      if (hasPw && !password) {
+        errBox.textContent = '请输入账号密码';
+        return;
+      }
+      const btn = mask.querySelector('#secRcGen');
+      btn.disabled = true;
+      try {
+        const res = await api('/api/account/recovery', { method: 'POST', body: { password } });
+        showCode(res.recovery);
+        data.hasRecovery = true;
+        if (reload) await reload();
+        toast('恢复码已生成，记得复制保存', 'ok');
+      } catch (err) {
+        errBox.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function openPasswordSecurityModal(data) {
+    const hasPw = !!data.hasPassword;
+    const hasEmail = !!(data.hasEmail || (state.user && state.user.email));
+    const emailMask = data.email || (state.user && state.user.email) || '';
+    const hasSmtp = !!data.hasSmtpPass;
+    let mode = hasPw ? 'old' : 'email';
+
+    const mask = tfModal(
+      '<h3>' + (hasPw ? '修改密码' : '设置密码') + '</h3>' +
+      (hasPw
+        ? '<p class="hint">默认输入原密码；原密码不正确或已遗忘，但账号绑定了邮箱，可切换成邮箱验证码验证。改完下次登录用新密码，当前登录状态不受影响。</p>'
+        : '<p class="hint">当前账号还没有密码。用绑定邮箱收一次验证码即可设置密码。</p>') +
+      (hasPw && hasEmail
+        ? '<div class="phone-line" style="margin-bottom:10px">' +
+          '<button class="mini" id="secPwModeOld" type="button">用原密码</button>' +
+          '<button class="mini" id="secPwModeEmail" type="button">用邮箱验证码</button></div>'
+        : '') +
+      '<div class="field" id="secPwOldBox"><label for="secPwOld">原密码</label>' +
+        '<input id="secPwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>' +
+      (hasEmail
+        ? '<div class="field" id="secPwEmailBox">' +
+            '<div class="field"><div class="lbl-line"><label for="secPwSmtp">邮箱 SMTP 授权码' + (hasSmtp ? '（已保存，可留空）' : '（必填）') + '</label>' +
+              '<button class="i-btn" id="secPwInfo" type="button" aria-label="SMTP 授权码说明">i</button></div>' +
+            '<input id="secPwSmtp" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="邮箱服务商生成的客户端授权码" /></div>' +
+            '<label for="secPwCode">邮箱验证码</label><div class="phone-line">' +
+            '<input id="secPwCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />' +
+            '<button class="btn btn-ghost" id="secPwSend" type="button">获取验证码</button></div>' +
+            (emailMask ? '<p class="hint">发送到绑定邮箱 <b>' + esc(emailMask) + '</b>，没收到请查看垃圾邮件。</p>' : '') +
+          '</div>'
+        : (!hasPw ? '<p class="form-err">当前账号没有绑定邮箱，无法用邮箱验证码设置密码；请先绑定邮箱，或使用密码恢复码重置。</p>' : '')) +
+      '<div class="field"><label for="secPwNew">新密码</label>' +
+        '<input id="secPwNew" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 6 位" /></div>' +
+      '<div class="field"><label for="secPwNew2">确认新密码</label>' +
+        '<input id="secPwNew2" type="password" maxlength="64" autocomplete="new-password" placeholder="再输入一次" /></div>' +
+      '<p class="form-err" id="secPwErr"></p>' +
+      '<div class="bp-acts"><button class="btn btn-ghost" id="secPwCancel" type="button">取消</button>' +
+      '<button class="btn btn-primary" id="secPwGo" type="button">保存新密码</button></div>'
+    );
+
+    const oldBox = mask.querySelector('#secPwOldBox');
+    const emailBox = mask.querySelector('#secPwEmailBox');
+    const errBox = mask.querySelector('#secPwErr');
+    const setMode = (next) => {
+      mode = next;
+      if (oldBox) oldBox.style.display = mode === 'old' ? '' : 'none';
+      if (emailBox) emailBox.style.display = mode === 'email' ? '' : 'none';
+      errBox.textContent = '';
+    };
+    setMode(mode);
+
+    mask.querySelector('#secPwCancel').addEventListener('click', () => mask.remove());
+    const info = mask.querySelector('#secPwInfo');
+    if (info) info.addEventListener('click', openRegCodeInfo);
+    const oldBtn = mask.querySelector('#secPwModeOld');
+    const mailBtn = mask.querySelector('#secPwModeEmail');
+    if (oldBtn) oldBtn.addEventListener('click', () => setMode('old'));
+    if (mailBtn) mailBtn.addEventListener('click', () => setMode('email'));
+
+    const sendBtn = mask.querySelector('#secPwSend');
+    if (sendBtn) sendBtn.addEventListener('click', async () => {
+      const smtpPass = mask.querySelector('#secPwSmtp').value.trim();
+      errBox.textContent = '';
+      if (!smtpPass && !hasSmtp) {
+        errBox.textContent = '先填这个邮箱的 SMTP 授权码；它不是邮箱登录密码。';
+        return;
+      }
+      sendBtn.disabled = true;
+      try {
+        const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'password', smtpPass } });
+        toast(d.message || '验证码已发送', 'ok');
+      } catch (err) {
+        errBox.textContent = err.message;
+        if (err.code === 'smtp_auth_required') mask.querySelector('#secPwSmtp').focus();
+      } finally {
+        setTimeout(() => { sendBtn.disabled = false; }, 4000);
+      }
+    });
+
+    mask.querySelector('#secPwGo').addEventListener('click', async () => {
+      const np = mask.querySelector('#secPwNew').value || '';
+      const np2 = mask.querySelector('#secPwNew2').value || '';
+      errBox.textContent = '';
+      if (np.length < 6 || np.length > 64) return (errBox.textContent = '新密码长度需在 6-64 位之间');
+      if (np !== np2) return (errBox.textContent = '两次输入的新密码不一致');
+
+      const body = { newPassword: np };
+      if (mode === 'email') {
+        body.code = (mask.querySelector('#secPwCode').value || '').replace(/\D/g, '');
+        if (body.code.length !== 6) return (errBox.textContent = '填邮箱收到的 6 位验证码');
+      } else {
+        body.oldPassword = mask.querySelector('#secPwOld').value || '';
+        if (hasPw && !body.oldPassword) return (errBox.textContent = '请输入原密码，或切换到邮箱验证码');
+      }
+
+      const goBtn = mask.querySelector('#secPwGo');
+      goBtn.disabled = true;
+      goBtn.textContent = '保存中…';
+      try {
+        await api('/api/account/password', { method: 'POST', body });
+        data.hasPassword = true;
+        if (state.user) state.user.hasPassword = true;
+        const trigger = document.querySelector('[data-open-password]');
+        if (trigger) trigger.textContent = '修改密码';
+        toast('密码已更新', 'ok');
+        setTimeout(() => mask.remove(), 700);
+      } catch (err) {
+        errBox.textContent = err.message;
+        goBtn.disabled = false;
+        goBtn.textContent = '保存新密码';
+      }
     });
   }
 
@@ -2614,8 +2881,7 @@
         $('bpSend').disabled = true;
         try {
           const d = await api('/api/account/phone/code', { method: 'POST', body: { phone } });
-          $('bpTip').textContent = d.message;
-          if (d.dev && d.code) $('bpCode').value = d.code;
+          $('bpTip').textContent = d.message || '短信已发送';
         } catch (err) {
           $('bpTip').textContent = err.message;
         } finally {
@@ -2929,11 +3195,6 @@
           '<button class="mini danger" data-token-del="' + t.id + '" type="button">撤销</button></td>' +
       '</tr>').join('');
 
-    const pwHasEmail = !!(data.hasEmail || (state.user && state.user.email));
-    const pwEmailMask = data.email || (state.user && state.user.email) || '';
-    const pwHasSmtp = !!data.hasSmtpPass;
-    let pwMode = data.hasPassword ? 'old' : 'email';
-
     box.innerHTML =
       '<div class="pane-card">' +
         '<h3>访问令牌</h3>' +
@@ -2953,50 +3214,6 @@
           : '<p class="hint">还没有令牌。创建一个就能用 API 拉取、载入作品代码。</p>') +
       '</div>' +
       '<div class="pane-card">' +
-        '<h3>修复代码</h3>' +
-        '<p class="hint">创建第一个令牌时会同时生成一串修复代码，它同样会出现在上面那张卡里。' +
-          '忘了密码时，用它就能重置密码（重置后旧令牌全部失效）。' +
-          (data.hasRecovery ? ' 当前账号已有修复代码；忘了可以在下面重新生成一串。' : ' <b style="color:#ffcc66">当前还没有修复代码。</b>') + '</p>' +
-        '<div class="token-form">' +
-          '<input id="rcPass" type="password" placeholder="账号密码（重新生成时验证）" autocomplete="current-password" />' +
-          '<button class="btn btn-ghost" id="rcGen" type="button">重新生成修复代码</button>' +
-        '</div>' +
-        '<p class="form-err" id="rcErr"></p>' +
-      '</div>' +
-      '<div class="pane-card">' +
-        '<h3>' + (data.hasPassword ? '修改密码' : '设置密码') + '</h3>' +
-        (data.hasPassword
-          ? '<p class="hint">默认输入原密码；如果原密码不正确或已遗忘，但账号绑定了邮箱，可切换成邮箱验证码验证。改完下次登录用新密码，当前登录状态不受影响。</p>'
-          : '<p class="hint">当前账号还没有密码（通过邮箱验证码或第三方登录创建）。用绑定邮箱收一次验证码就能设置密码，之后也能用账号名 + 密码登录。' +
-            (pwEmailMask ? '验证码发送到 <b>' + esc(pwEmailMask) + '</b>。' : '') + '</p>') +
-        (data.hasPassword && pwHasEmail
-          ? '<div class="phone-line" style="margin-bottom:10px">' +
-              '<button class="mini" id="pwModeOld" type="button">用原密码</button>' +
-              '<button class="mini" id="pwModeEmail" type="button">用邮箱验证码</button>' +
-            '</div>'
-          : '') +
-        '<div class="field" id="pwOldBox" style="' + (pwMode === 'old' ? '' : 'display:none') + '"><label for="pwOld">原密码</label>' +
-          '<input id="pwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>' +
-        (pwHasEmail
-          ? '<div class="field" id="pwEmailBox" style="' + (pwMode === 'email' ? '' : 'display:none') + '">' +
-            '<div class="field"><div class="lbl-line"><label for="pwSmtpPass">邮箱 SMTP 授权码' + (pwHasSmtp ? '（已保存，可留空）' : '（必填）') + '</label>' +
-              '<button class="i-btn" id="pwSmtpInfo" type="button" aria-label="SMTP 授权码是什么">i</button></div>' +
-            '<input id="pwSmtpPass" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="' + (pwHasSmtp ? '留空则使用已保存授权码；更换时输入新码' : '邮箱服务商生成的客户端授权码') + '" />' +
-            '<p class="hint">服务器会连接 <code>smtp.邮箱域名:465</code> 真实发信，不会再把验证码显示在页面上。</p></div>' +
-            '<label for="pwCode">邮箱验证码</label><div class="phone-line">' +
-            '<input id="pwCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />' +
-            '<button class="btn btn-ghost" id="pwSend" type="button">获取验证码</button></div>' +
-            (pwEmailMask ? '<p class="hint">验证码发送到账号绑定邮箱 <b>' + esc(pwEmailMask) + '</b>；没收到时请查看垃圾邮件。</p>' : '') +
-            '</div>'
-          : (!data.hasPassword ? '<p class="form-err">当前账号没有绑定邮箱，无法用邮箱验证码设置密码；请先绑定邮箱，或使用修复代码重置。</p>' : '')) +
-        '<div class="field"><label for="pwNew">新密码</label>' +
-          '<input id="pwNew" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 6 位" /></div>' +
-        '<div class="field"><label for="pwNew2">确认新密码</label>' +
-          '<input id="pwNew2" type="password" maxlength="64" autocomplete="new-password" placeholder="再输入一次新密码" /></div>' +
-        '<button class="btn btn-primary" id="pwGo" type="button" style="width:100%;padding:11px">保存新密码</button>' +
-        '<p class="form-err" id="pwErr"></p>' +
-      '</div>' +
-      '<div class="pane-card">' +
         '<h3>怎么用</h3>' +
         '<pre class="api-code"># 读取作品与源码\ncurl -H "Authorization: Bearer ghp_xxx" \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 载入新代码\ncurl -X PUT -H "Authorization: Bearer ghp_xxx" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"code":"&lt;!doctype html&gt;…","version":"v1.0.5"}\' \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 用 git 拉取 / 推送（账号名 + 令牌当密码）\ngit clone https://gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git\ngit push https://&lt;用户名&gt;:&lt;令牌&gt;@gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git HEAD:main</pre>' +
       '</div>';
@@ -3004,8 +3221,6 @@
     box.querySelectorAll('[data-copy]').forEach((b) => {
       b.addEventListener('click', () => copyText(b.dataset.copy));
     });
-    const pwInfoBtn = $('pwSmtpInfo');
-    if (pwInfoBtn) pwInfoBtn.addEventListener('click', openRegCodeInfo);
 
     $('tkCreate').addEventListener('click', async () => {
       const name = $('tkName').value.trim();
@@ -3027,7 +3242,7 @@
         const res = await api('/api/account/tokens', { method: 'POST', body: { name, password } });
         if (res.recovery) {
           pvBlocks = pvBlocks.filter((b) => b.kind !== 'recovery');
-          pvBlocks.unshift({ kind: 'recovery', html: pvBlock('修复代码 · 忘记密码时用它重置，同样先保存', res.recovery) });
+          pvBlocks.unshift({ kind: 'recovery', html: pvBlock('密码恢复码（原修复代码）· 忘记密码时用它重置，同样先保存', res.recovery) });
         }
         pvBlocks.unshift({
           kind: 'token', id: res.tokenId,
@@ -3087,101 +3302,6 @@
       });
     });
 
-    $('rcGen').addEventListener('click', async () => {
-      const password = $('rcPass').value;
-      const errBox = $('rcErr');
-      errBox.textContent = '';
-      if (!password && data.hasPassword) {
-        errBox.textContent = '请输入账号密码再生成';
-        return;
-      }
-      try {
-        const res = await api('/api/account/recovery', { method: 'POST', body: { password } });
-        pvBlocks = pvBlocks.filter((x) => x.kind !== 'recovery');
-        pvBlocks.unshift({ kind: 'recovery', html: pvBlock('新的修复代码（旧的已失效）· 先复制保存', res.recovery) });
-        await renderPrivacy(box);
-        flashOnce(box);
-        toast('修复代码已重新生成，记得点复制');
-      } catch (err) {
-        errBox.textContent = err.message;
-        toast(err.message, 'err');
-      }
-    });
-
-    /* 修改 / 设置密码 */
-    const pwOldBox = $('pwOldBox');
-    const pwEmailBox = $('pwEmailBox');
-    const setPwMode = (mode) => {
-      pwMode = mode;
-      if (pwOldBox) pwOldBox.style.display = mode === 'old' ? '' : 'none';
-      if (pwEmailBox) pwEmailBox.style.display = mode === 'email' ? '' : 'none';
-      const errBox = $('pwErr');
-      if (errBox) errBox.textContent = '';
-    };
-    const pwModeOldBtn = $('pwModeOld');
-    const pwModeEmailBtn = $('pwModeEmail');
-    if (pwModeOldBtn) pwModeOldBtn.addEventListener('click', () => setPwMode('old'));
-    if (pwModeEmailBtn) pwModeEmailBtn.addEventListener('click', () => setPwMode('email'));
-
-    const pwSendBtn = $('pwSend');
-    if (pwSendBtn) {
-      pwSendBtn.addEventListener('click', async () => {
-        const errBox = $('pwErr');
-        const smtpPass = $('pwSmtpPass') ? $('pwSmtpPass').value.trim() : '';
-        errBox.textContent = '';
-        if (!smtpPass && !data.hasSmtpPass) {
-          errBox.textContent = '先填这个邮箱的 SMTP 授权码；它不是邮箱登录密码。';
-          if ($('pwSmtpPass')) $('pwSmtpPass').focus();
-          return;
-        }
-        pwSendBtn.disabled = true;
-        try {
-          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'password', smtpPass } });
-          toast(d.message, 'ok');
-          if (d.dev && d.code && $('pwCode')) $('pwCode').value = d.code;
-        } catch (err) {
-          errBox.textContent = err.message;
-          toast(err.message, 'err');
-          if (err.code === 'smtp_auth_required' && $('pwSmtpPass')) $('pwSmtpPass').focus();
-        } finally {
-          setTimeout(() => { pwSendBtn.disabled = false; }, 4000);
-        }
-      });
-    }
-
-    const pwGoBtn = $('pwGo');
-    if (pwGoBtn) {
-      pwGoBtn.addEventListener('click', async () => {
-        const errBox = $('pwErr');
-        errBox.textContent = '';
-        const np = $('pwNew').value || '';
-        const np2 = $('pwNew2').value || '';
-        if (np.length < 6 || np.length > 64) { errBox.textContent = '新密码长度需在 6-64 位之间'; return; }
-        if (np !== np2) { errBox.textContent = '两次输入的新密码不一致'; return; }
-        const body = { newPassword: np };
-        if (pwMode === 'email') {
-          body.code = ($('pwCode') ? $('pwCode').value : '').replace(/\D/g, '');
-          if (body.code.length !== 6) { errBox.textContent = '填邮箱收到的 6 位验证码'; return; }
-        } else {
-          body.oldPassword = $('pwOld') ? ($('pwOld').value || '') : '';
-          if (data.hasPassword && !body.oldPassword) { errBox.textContent = '请输入原密码，或切换到邮箱验证码'; return; }
-        }
-        pwGoBtn.disabled = true;
-        pwGoBtn.textContent = '保存中…';
-        try {
-          await api('/api/account/password', { method: 'POST', body });
-          toast('密码已更新', 'ok');
-          if (state.user) state.user.hasPassword = true;
-          data.hasPassword = true;
-          await renderPrivacy(box);
-        } catch (err) {
-          errBox.textContent = err.message;
-          toast(err.message, 'err');
-          pwGoBtn.disabled = false;
-          pwGoBtn.textContent = '保存新密码';
-        }
-      });
-    }
   }
 
   function legacyCopy(t) {

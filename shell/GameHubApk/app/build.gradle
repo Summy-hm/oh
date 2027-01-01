@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 19：v2.13.3 接入真实 SMTP 验证码发送，并内置完整本地源码。
+        // versionCode 20：v2.13.4 拆分注册方式并收拢账号安全入口，内置完整本地源码。
         // 在线壳模式仍直连线上站，内置 assets 与热更清单同步，切回本地 Node 模式时可离线运行。
-        versionCode 19
-        versionName "2.13.3"
+        versionCode 20
+        versionName "2.13.4"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板
