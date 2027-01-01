@@ -7,7 +7,7 @@ GameHub 是零第三方依赖的 Node 常驻进程：只跑 `node server.js`，�
 1. 能跑**常驻**的 `node server.js` 进程（不是一次性函数）
 2. 能给这块进程一块**可写持久盘**（重启不丢数据）
 
-两条都满足 = 注册、登录、发信、上传全部可用；只满足第一条 = 能用但重启清零；都不满足 = 只能看界面。
+两条都满足 = 注册、登录、上传全部可用（邮箱验证码直接在页面显示，无需外部邮箱服务）；只满足第一条 = 能用但重启清零；都不满足 = 只能看界面。
 
 ---
 
@@ -86,7 +86,7 @@ railway up                      # 把当前目录打包上传
 
 ## 三、静态托管为什么不行
 
-GitHub Pages、Vercel、Netlify、Cloudflare Pages 这类只能托管静态文件或跑一次性函数：没有常驻进程、没有可写本地盘。GameHub 的账号、作品、上传文件都写磁盘，邮箱验证码还要和 SMTP 服务器维持长连接，硬放上去只有界面能用、接口全空。**这类平台不作为部署目标。**
+GitHub Pages、Vercel、Netlify、Cloudflare Pages 这类只能托管静态文件或跑一次性函数：没有常驻进程、没有可写本地盘。GameHub 的账号、作品、上传文件都写磁盘，硬放上去只有界面能用、接口全空。**这类平台不作为部署目标。**
 
 ---
 
@@ -97,11 +97,11 @@ GitHub Pages、Vercel、Netlify、Cloudflare Pages 这类只能托管静态文�
 | `PORT` | 否 | 监听端口，默认 3000；平台一般会自动注入 |
 | `DATA_DIR` | 建议 | 数据目录，挂盘后指过去，例如 `/data`、`/var/data` |
 | `SESSION_SECRET` | 建议 | 会话签名密钥；不填会自动生成到 `data/secret.key`（多实例必须显式设） |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | 否 | 站点级发信兜底；不填就在站内按人配置（服务授权码 = 该邮箱的 SMTP 授权码） |
-| `SMS_WEBHOOK` / `SMS_SIGN` | 否 | 短信验证码通道 |
-| `GH_SMTP_DEV` | 否 | 设 `1` 时只回显验证码不发信，本地调试用 |
-| `PAGES_DEPLOY_TOKEN` | 公网接收端必填 | Pages 远程部署令牌。帽子云等“被发布”的服务必须设置一串足够长的随机值；发布端在“我的 → Pages → 公网发布设置”填同一个令牌。仅本机/局域网使用时可不设。 |
-| `PAGES_PUBLISH_URL` | 否 | 发布端默认的公网目标地址（如 `https://gamehub-xxxx.maozi.io`）；也可在 Pages 设置页填写并保存在数据库。 |
+| `SMS_WEBHOOK` / `SMS_SIGN` | 否 | 短信验证码通道（可选） |
+
+> 自 **2.13.0** 起不再需要 `SMTP_*`、`GH_SMTP_DEV` 等邮箱变量，也不需要 `PAGES_DEPLOY_TOKEN`、`PAGES_PUBLISH_URL` 等 Pages 公网变量：
+> 邮箱验证码直接在接口响应与页面显示（适合自建/单机/内网与演示）；Pages 文件就在本机 `data/pages/<id>/`，
+> 通过当前域名的 `/pages/<id>/` 直链读取，由帽子云或反向代理把域名转发到本服务即可，不做远程推送/令牌同步。
 
 ---
 
