@@ -25,10 +25,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends Activity {
 
@@ -36,7 +42,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.7";
+    private static final String BUILTIN_VERSION = "2.13.8";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -236,12 +242,12 @@ public class MainActivity extends Activity {
                     + " DATA_DIR=" + System.getenv("DATA_DIR"));
             listDataDir();
 
-            // v2.13.7：不再加载 nodejs-mobile 的 libnode.so。华为真机已验证同一套代码在
-            // Termux 标准 Bionic Node 中可运行，因此 APK 内置 Termux arm64 Node，以独立
-            // 子进程执行；可执行文件由 fetch-termux-node.sh 改名为 libghnode.so 放在
-            // nativeLibraryDir，依赖库同目录并通过 $ORIGIN/LD_LIBRARY_PATH 解析。
+            // v2.13.7+：APK 内置 Termux/Bionic Node，以独立子进程运行完整服务端。
+            // v2.13.8 增加 --version 预检、独立 node-child.log，并在直接 exec 失败时
+            // 尝试 Android linker64 显式加载，避免只拿到退出码 1 而没有链接器错误。
             File nativeDir = new File(getApplicationInfo().nativeLibraryDir);
             File nodeBin = new File(nativeDir, "libghnode.so");
+            File childLog = new File(dataDir, "node-child.log");
             blog("external node bin=" + nodeBin.getAbsolutePath()
                     + " exists=" + nodeBin.exists()
                     + " canExecute=" + nodeBin.canExecute()
@@ -250,43 +256,73 @@ public class MainActivity extends Activity {
                 throw new java.io.IOException("内置 Node 运行时缺失：" + nodeBin);
             }
 
-            ProcessBuilder pb = new ProcessBuilder(
-                    nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
-            pb.directory(dataDir);
-            pb.redirectErrorStream(true);
+            appendChildLog(childLog, "\n===== session " + new java.util.Date() + " =====\n");
+            CmdResult directVersion = runNodeQuick(
+                    Arrays.asList(nodeBin.getAbsolutePath(), "--version"), nativeDir);
+            appendChildLog(childLog, "preflight direct exit=" + directVersion.code
+                    + " timeout=" + directVersion.timeout + "\n" + directVersion.output + "\n");
+            blog("node preflight direct code=" + directVersion.code
+                    + " out=" + oneLine(directVersion.output, 500));
 
-            java.util.Map<String, String> env = pb.environment();
-            env.put("DATA_DIR", dataDir.getAbsolutePath());
-            env.put("PORT", String.valueOf(PORT));
-            env.put("NODE_ENV", "production");
-            env.put("HOME", getFilesDir().getAbsolutePath());
-            env.put("TMPDIR", getCacheDir().getAbsolutePath());
-            env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
-            env.put("GAMEHUB_NODE_RUNTIME", "termux-bionic-process");
+            boolean useLinker = directVersion.code != 0;
+            String linkerPath = "/system/bin/linker64";
+            if (useLinker && new File(linkerPath).exists()) {
+                CmdResult linkerVersion = runNodeQuick(Arrays.asList(
+                        linkerPath, "--library-path", nativeDir.getAbsolutePath(),
+                        nodeBin.getAbsolutePath(), "--version"), nativeDir);
+                appendChildLog(childLog, "preflight linker exit=" + linkerVersion.code
+                        + " timeout=" + linkerVersion.timeout + "\n" + linkerVersion.output + "\n");
+                blog("node preflight linker code=" + linkerVersion.code
+                        + " out=" + oneLine(linkerVersion.output, 500));
+                if (linkerVersion.code == 0) useLinker = true;
+            }
 
-            blog("starting external termux node process");
+            List<String> serverCmd;
+            if (useLinker && new File(linkerPath).exists()) {
+                serverCmd = Arrays.asList(
+                        linkerPath, "--library-path", nativeDir.getAbsolutePath(),
+                        nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
+            } else {
+                serverCmd = Arrays.asList(
+                        nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(serverCmd);
+            configureNodeEnv(pb, nativeDir);
+            appendChildLog(childLog, "start cmd=" + serverCmd + "\n");
+            blog("starting node: " + (useLinker ? "linker64 " : "direct ") + serverJs.getName());
             Process nodeProcess = pb.start();
             blog("external node process started");
-            if (stdioLog != null) {
-                final java.io.InputStream nodeOut = nodeProcess.getInputStream();
-                new Thread(() -> {
-                    byte[] buf = new byte[8192];
-                    try (FileOutputStream out = new FileOutputStream(stdioLog, true)) {
-                        int n;
-                        while ((n = nodeOut.read(buf)) >= 0) {
-                            out.write(buf, 0, n);
-                            out.flush();
+
+            final InputStream nodeOut = nodeProcess.getInputStream();
+            final Thread pump = new Thread(() -> {
+                byte[] buf = new byte[8192];
+                try (FileOutputStream child = new FileOutputStream(childLog, true);
+                     FileOutputStream stdio = stdioLog != null
+                             ? new FileOutputStream(stdioLog, true) : null) {
+                    int n;
+                    while ((n = nodeOut.read(buf)) >= 0) {
+                        child.write(buf, 0, n);
+                        child.flush();
+                        if (stdio != null) {
+                            stdio.write(buf, 0, n);
+                            stdio.flush();
                         }
-                    } catch (Throwable ignored) {
                     }
-                }, "node-stdio-pump").start();
-            }
+                } catch (Throwable ignored) {
+                }
+            }, "node-output-pump");
+            pump.setDaemon(true);
+            pump.start();
+
             int code = nodeProcess.waitFor();
-            blog("external node exited code=" + code);
+            try { pump.join(800); } catch (InterruptedException ignored) {}
+            String tail = readFileTail(childLog, 5000);
+            blog("external node exited code=" + code + " tail=" + oneLine(tail, 1200));
 
             runOnUiThread(() -> showRecovery(
                     "本地 Node 进程已退出（退出码 " + code + "）。\n"
-                            + "可先尝试“安全模式重启”；若反复出现，请“复制诊断信息”反馈。"));
+                            + "请复制诊断信息；node-child.log 会保留具体链接或脚本错误。"));
         } catch (Throwable t) {
             blog("bootstrap throw: " + android.util.Log.getStackTraceString(t));
             CrashReporter.append(CrashReporter.javaLog(this),
@@ -294,6 +330,77 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> showRecovery("启动失败：" + t
                     + "\n\n可尝试“安全模式重启”，或“复制诊断信息”反馈。"));
         }
+    }
+
+    private void configureNodeEnv(ProcessBuilder pb, File nativeDir) {
+        pb.directory(dataDir);
+        pb.redirectErrorStream(true);
+        Map<String, String> env = pb.environment();
+        env.put("DATA_DIR", dataDir.getAbsolutePath());
+        env.put("PORT", String.valueOf(PORT));
+        env.put("NODE_ENV", "production");
+        env.put("HOME", getFilesDir().getAbsolutePath());
+        env.put("TMPDIR", getCacheDir().getAbsolutePath());
+        env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
+        env.put("GAMEHUB_NODE_RUNTIME", "termux-bionic-process");
+    }
+
+    private static class CmdResult {
+        int code = -1;
+        boolean timeout;
+        String output = "";
+    }
+
+    private CmdResult runNodeQuick(List<String> cmd, File nativeDir) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        configureNodeEnv(pb, nativeDir);
+        Process p = pb.start();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        InputStream is = p.getInputStream();
+        int n;
+        while ((n = is.read(buf)) >= 0) {
+            if (bos.size() < 20000) bos.write(buf, 0, Math.min(n, 20000 - bos.size()));
+        }
+        boolean finished = p.waitFor(15, TimeUnit.SECONDS);
+        CmdResult r = new CmdResult();
+        if (!finished) {
+            p.destroyForcibly();
+            r.timeout = true;
+            r.code = -999;
+        } else {
+            r.code = p.exitValue();
+        }
+        r.output = bos.toString("UTF-8");
+        return r;
+    }
+
+    private static void appendChildLog(File f, String text) {
+        try (FileOutputStream out = new FileOutputStream(f, true)) {
+            out.write(text.getBytes("UTF-8"));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readFileTail(File f, int maxBytes) {
+        try {
+            long len = f.length();
+            int start = (int) Math.max(0, len - maxBytes);
+            try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+                raf.seek(start);
+                byte[] buf = new byte[(int) Math.min(maxBytes, len - start)];
+                raf.readFully(buf);
+                return new String(buf, "UTF-8");
+            }
+        } catch (Throwable t) {
+            return "(read tail failed: " + t + ")";
+        }
+    }
+
+    private static String oneLine(String s, int max) {
+        if (s == null) return "";
+        String v = s.replace('\r', ' ').replace('\n', ' ').trim();
+        return v.length() > max ? v.substring(0, max) + "…" : v;
     }
 
     private void waitForPortAndLoad() {

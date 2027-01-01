@@ -405,6 +405,7 @@ final class CrashReporter {
             sb.append("\n-- bootstrap(末24行) --\n").append(compactTimeline(new File(dataDir, "bootstrap.log"), 24, 1900));
             sb.append("\n-- native-thread --\n").append(compactSummary(new File(dataDir, "native-summary.log")));
             sb.append("\n-- native-last(顶部帧) --\n").append(compactLastNative(new File(dataDir, "native-last.log")));
+            sb.append("\n-- node-child(末40行) --\n").append(compactTimeline(new File(dataDir, "node-child.log"), 40, 2600));
             sb.append("\n-- node-stdio(关键行) --\n").append(compactStdio(new File(dataDir, "node-stdio.log")));
             sb.append("\n-- native-crash(历史去重) --\n").append(compactNative(new File(dataDir, "native-crash.log")));
         }
