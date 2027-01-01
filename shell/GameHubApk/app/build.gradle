@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 25：v2.13.9 保留 Termux 版本化 SONAME，通过符号链接目录解析依赖。
+        // versionCode 26：v2.13.10 绕开 Termux 硬编码 OpenSSL 配置并携带 CA 证书。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 25
-        versionName "2.13.9"
+        versionCode 26
+        versionName "2.13.10"
 
         ndk {
             abiFilters 'arm64-v8a'

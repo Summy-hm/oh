@@ -43,7 +43,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.9";
+    private static final String BUILTIN_VERSION = "2.13.10";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -352,7 +352,22 @@ public class MainActivity extends Activity {
                 android.system.Os.symlink(targetPath, link.getAbsolutePath());
             }
         }
-        blog("runtime linkDir=" + linkDir.getAbsolutePath());
+        File etcDir = new File(getFilesDir(), "termux-etc");
+        if (!etcDir.exists() && !etcDir.mkdirs()) {
+            throw new java.io.IOException("无法创建运行时配置目录：" + etcDir);
+        }
+        File caFile = new File(etcDir, "cert.pem");
+        try (InputStream in = getAssets().open("termux-ca-cert.pem");
+             FileOutputStream out = new FileOutputStream(caFile, false)) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) >= 0) out.write(buf, 0, n);
+        } catch (Throwable t) {
+            blog("extract CA bundle failed: " + t);
+        }
+
+        blog("runtime linkDir=" + linkDir.getAbsolutePath()
+                + " caExists=" + caFile.exists());
         return linkDir;
     }
 
@@ -367,6 +382,14 @@ public class MainActivity extends Activity {
         env.put("TMPDIR", getCacheDir().getAbsolutePath());
         env.put("LD_LIBRARY_PATH",
                 linkDir.getAbsolutePath() + File.pathSeparator + nativeDir.getAbsolutePath());
+        // Termux libcrypto 默认读取 com.termux 私有目录中的 openssl.cnf；本应用无权访问，
+        // 空配置可跳过该硬编码路径。CA 证书使用随包释放的 cert.pem。
+        env.put("OPENSSL_CONF", "/dev/null");
+        File caFile = new File(getFilesDir(), "termux-etc/cert.pem");
+        if (caFile.exists() && caFile.length() > 0) {
+            env.put("SSL_CERT_FILE", caFile.getAbsolutePath());
+            env.put("NODE_EXTRA_CA_CERTS", caFile.getAbsolutePath());
+        }
         env.put("GAMEHUB_NODE_RUNTIME", "termux-bionic-process");
     }
 

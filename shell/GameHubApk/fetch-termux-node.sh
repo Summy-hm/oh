@@ -235,6 +235,16 @@ for key in sorted(manifest):
     lines.append(f'{key}={manifest[key]}')
 manifest_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
+# Termux 的 libcrypto 默认会读 /data/data/com.termux/.../openssl.cnf；App 无权访问。
+# 运行时用 OPENSSL_CONF=/dev/null 绕开，同时携带 CA 根证书供 SMTP/HTTPS 校验。
+ca_candidates = list(root.glob('*/data/data/com.termux/files/usr/etc/tls/cert.pem'))
+if ca_candidates and ca_candidates[0].is_file():
+    ca_dst = manifest_path.parent / 'termux-ca-cert.pem'
+    shutil.copy2(ca_candidates[0], ca_dst)
+    print(f'>> packaged CA bundle {ca_candidates[0]} -> {ca_dst}')
+else:
+    print('警告：未找到 Termux cert.pem，HTTPS/SMTP 证书校验可能使用 Node 内置 CA', file=sys.stderr)
+
 print(f'>> prepared {len(content_to_packaged)} unique ELF files in {out}')
 print(f'>> manifest {manifest_path} ({len(manifest)} names)')
 PY
