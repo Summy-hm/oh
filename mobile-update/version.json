@@ -1,7 +1,7 @@
 {
-  "version": "2.13.2",
+  "version": "2.13.3",
   "package": "gamehub-package.json",
-  "sha256": "e6506a14cbc3b62bce16a015486735a2736ef958999f5fa7192b04651775d91f",
-  "notes": "修复已登录邮箱账号设置/修改密码；Pages 短 ID 与旧链接兼容；APK/EXE 使用内置完整源码。",
-  "publishedAt": "2027-01-01T09:57:05Z"
+  "sha256": "566d1c1925864c8a0d3550088bed5c3b866f1770be929fee949cc79fc1617a64",
+  "notes": "邮箱验证码改为通过用户 SMTP 授权码真实发送；兼容旧链接与邮箱改密。",
+  "publishedAt": "2027-01-01T10:33:19Z"
 }
