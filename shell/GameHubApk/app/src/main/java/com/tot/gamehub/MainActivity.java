@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.5";
+    private static final String BUILTIN_VERSION = "2.13.6";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -244,9 +244,14 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 blog("installNativeCrashLogger failed: " + t);
             }
-            blog("node::Start enter (8MiB stack)");
+            blog("node::Start enter (8MiB stack, jitless+heap-cap)");
             int code = NodeBridge.startNodeWithArguments(
-                    new String[]{"node", serverJs.getAbsolutePath()});
+                    new String[]{
+                            "node",
+                            "--jitless",
+                            "--max-old-space-size=384",
+                            serverJs.getAbsolutePath()
+                    });
             blog("node::Start returned code=" + code);
 
             runOnUiThread(() -> showRecovery(

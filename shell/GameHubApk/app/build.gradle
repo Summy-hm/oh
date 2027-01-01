@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 21：v2.13.5 微信首次授权补全用户名密码，并移除 APK 在线壳入口。
-        // APK 只运行内置/热更释放的本机 Node 服务，不把帽子云作为启动或失败兜底地址。
-        versionCode 21
-        versionName "2.13.5"
+        // versionCode 22：v2.13.6 华为 ROM node::Start 原生崩溃兼容试验。
+        // 关闭原生堆指针标记、开启 largeHeap，并以 jitless/限堆参数启动 Node。
+        versionCode 22
+        versionName "2.13.6"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板

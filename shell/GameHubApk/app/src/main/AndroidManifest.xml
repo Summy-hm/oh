@@ -10,8 +10,10 @@
          软件渲染绕开该系统路径；WebView 仍可正常显示（软件合成）。 -->
     <application
         android:allowBackup="true"
+        android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
         android:hardwareAccelerated="false"
+        android:largeHeap="true"
         android:label="GameHub"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
