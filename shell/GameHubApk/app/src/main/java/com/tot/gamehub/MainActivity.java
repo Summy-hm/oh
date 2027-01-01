@@ -36,13 +36,12 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.4";
+    private static final String BUILTIN_VERSION = "2.13.5";
 
-    // 完整本地模式：启动 APK 内置的 Gitee 同步源码（assets/nodejs-project），
-    // Node 监听 127.0.0.1:3000，WebView 只访问本机服务，不依赖帽子云页面。
-    // 保留连续崩溃后的诊断模式，用于排查个别机型的 nodejs-mobile 原生兼容问题。
-    private static final boolean ONLINE_MODE = false;
-    private static final String ONLINE_URL = "https://gamehub-10g3r3iy.maozi.io/";
+    // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
+    // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
+    // 帽子云仅用于公网网页部署，不能作为 APK 启动地址或失败后的静默跳转地址。
+    // 连续崩溃时进入原生诊断模式，便于排查个别机型的 nodejs-mobile 兼容问题。
 
     private File appDir;
     private File dataDir;
@@ -94,21 +93,6 @@ public class MainActivity extends Activity {
                 + " crashCount=" + crashes
                 + " DATA_DIR=" + dataDir.getAbsolutePath());
         buildUi();
-
-        if (ONLINE_MODE) {
-            // 在线壳：不启动 Node、不探测端口，直接加载线上 GameHub。
-            blog("online mode: skip local node, load " + ONLINE_URL);
-            try {
-                loadingText.setText("正在连接 GameHub 在线版…");
-            } catch (Throwable ignored) {}
-            createAndAttachWebView();
-            if (web != null) {
-                try { web.setBackgroundColor(0xFF0F1220); } catch (Throwable ignored) {}
-                web.setVisibility(View.VISIBLE);
-                web.loadUrl(ONLINE_URL);
-            }
-            return;
-        }
 
         if (safeMode) {
             // 诊断/安全模式：默认不启动 Node、不探测端口、不创建 WebView，

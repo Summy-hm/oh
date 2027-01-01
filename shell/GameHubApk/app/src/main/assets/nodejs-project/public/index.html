@@ -620,7 +620,7 @@
         <div class="field hidden" id="lgEmailField">
           <label for="lgEmail">邮箱</label>
           <div class="phone-line">
-            <input id="lgEmail" type="text" placeholder="已注册的邮箱（139/163/qq/outlook）" autocomplete="email" />
+            <input id="lgEmail" type="text" placeholder="已注册的邮箱（支持绝大多数邮箱域名）" autocomplete="email" />
             <button class="btn btn-ghost" id="lgSend" type="button">获取验证码</button>
           </div>
         </div>
@@ -631,11 +631,11 @@
         <div class="field hidden" id="lgRegCodeField">
           <div class="lbl-line"><label for="lgRegCode">邮箱 SMTP 授权码</label><button class="i-btn" id="lgRegCodeInfo" type="button" aria-label="SMTP 授权码是什么、怎么获取">i</button></div>
           <input id="lgRegCode" type="text" placeholder="邮箱服务商生成的客户端授权码，不是登录密码" autocomplete="off" spellcheck="false" />
-          <p class="hint">服务器会按邮箱域名连接 <code>smtp.163.com:465</code> 等 SMTP 服务真实发信；本站已保存过授权码时可留空。</p>
+          <p class="hint">服务器会自动识别 163、126、yeah、QQ、139、Gmail、Outlook/Hotmail、263 等邮箱的 SMTP 主机并真实发信；本站已保存过授权码时可留空。</p>
         </div>
         <div class="field">
           <label for="username">账号名或邮箱</label>
-          <input id="username" name="username" type="text" maxlength="64" placeholder="账号名，或注册邮箱（139/163/qq/outlook）" autocomplete="username" />
+          <input id="username" name="username" type="text" maxlength="64" placeholder="账号名，或注册邮箱" autocomplete="username" />
         </div>
         <div class="field">
           <label for="password">密码</label>
@@ -653,7 +653,7 @@
         <div class="field hidden" data-reg id="regEmailField">
           <label for="regEmail">邮箱</label>
           <div class="phone-line">
-            <input id="regEmail" type="text" placeholder="139.com / 163.com / qq.com / outlook.com" autocomplete="email" />
+            <input id="regEmail" type="text" placeholder="例如 name@163.com、name@gmail.com、name@outlook.com" autocomplete="email" />
             <button class="btn btn-ghost" id="regEmailSend" type="button">获取验证码</button>
           </div>
         </div>
@@ -786,7 +786,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101d';
+  const BUILD_TAG = '20270101e';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -1168,14 +1168,16 @@
         '<h4>它是什么</h4>' +
         '<p>就是你这个邮箱的 <b>SMTP / 客户端授权码</b>，一串十几位的专用密码，由邮箱服务商生成。它<b>不是邮箱登录密码</b>。</p>' +
         '<h4>它有什么用</h4>' +
-        '<p>GameHub 拿它去登录 <code>smtp.你的邮箱域名:465</code>，把注册、登录、换绑或修改密码的验证码邮件发到你自己邮箱。它认证不过，信就发不出去。</p>' +
-        '<p>所以它同时干两件事：证明这个邮箱确实是你的，以及充当本次 SMTP 发信的钥匙。授权码只在本次发信和 5 分钟验证码校验期间使用，验证码用完即清除。</p>' +
+        '<p>GameHub 会自动识别对应 SMTP 服务器（常见 SSL 端口 465，Outlook/Office365 为 587），把注册、登录、换绑或修改密码的验证码邮件发到你自己邮箱。它认证不过，信就发不出去。</p>' +
+        '<p>所以它同时干两件事：证明这个邮箱确实是你的，以及充当 SMTP 发信钥匙。发信和验证码校验成功后会保存在当前账号，方便下次免填；换绑邮箱时必须填新邮箱自己的授权码。</p>' +
         '<h4>在哪获取</h4>' +
         '<ul>' +
-          '<li><b>QQ 邮箱</b>：设置 → 账号与安全 → 安全设置 → 开启「POP3/SMTP 服务」→ 生成 16 位授权码</li>' +
-          '<li><b>163 / 126 邮箱</b>：设置 → POP3/SMTP/IMAP → 开启 SMTP 服务 → 新增「客户端授权密码」</li>' +
-          '<li><b>139 邮箱（中国移动）</b>：设置 → 账户与安全 → POP3/SMTP/IMAP → 开启并生成授权密码</li>' +
-          '<li><b>Outlook</b>：账户安全 → 高级安全选项 → 创建应用密码（要先开两步验证）</li>' +
+          '<li><b>QQ / Foxmail</b>：设置 → 账号与安全 → 安全设置 → 开启「POP3/SMTP 服务」→ 生成授权码</li>' +
+          '<li><b>163 / 126 / yeah.net</b>：设置 → POP3/SMTP/IMAP → 开启 SMTP 服务 → 新增「客户端授权密码」</li>' +
+          '<li><b>139 邮箱</b>：设置 → 账户与安全 → POP3/SMTP/IMAP → 开启并生成授权密码</li>' +
+          '<li><b>Gmail</b>：先开启两步验证，再在 Google 账号中生成「应用密码」；SMTP 为 <code>smtp.gmail.com:465</code></li>' +
+          '<li><b>Outlook / Hotmail / Live</b>：使用 <code>smtp.office365.com:587</code>；开启两步验证后通常需要应用密码</li>' +
+          '<li><b>126、263、花瓣等其他邮箱</b>：在邮箱设置里查找 POP3/SMTP/客户端授权码；若服务商未开放第三方 SMTP，会明确提示连接或认证失败。</li>' +
         '</ul>' +
         '<h4>常见失败原因</h4>' +
         '<ul>' +
@@ -1550,7 +1552,92 @@
     });
   }
 
+  function isMobileDevice() {
+    return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+  }
+
+  function openWechatSetup(ticket) {
+    let mask = document.getElementById('wxSetupMask');
+    if (mask) mask.remove();
+    mask = document.createElement('div');
+    mask.id = 'wxSetupMask';
+    mask.className = 'pv-mask on';
+    mask.innerHTML =
+      '<div class="bp-box wx-box">' +
+        '<h3>设置用户名和密码</h3>' +
+        '<p class="hint" style="margin:0 0 12px">微信授权已确认。首次登录需要设置 GameHub 用户名和密码，之后可用用户名密码或微信登录。</p>' +
+        '<div class="field"><label for="wxSetupUser">用户名</label>' +
+          '<input id="wxSetupUser" type="text" maxlength="20" placeholder="3-20 位中英文、数字或下划线" autocomplete="username" /></div>' +
+        '<div class="field"><label for="wxSetupPass">密码</label>' +
+          '<input id="wxSetupPass" type="password" maxlength="64" placeholder="至少 6 位" autocomplete="new-password" /></div>' +
+        '<div class="field"><label for="wxSetupPass2">确认密码</label>' +
+          '<input id="wxSetupPass2" type="password" maxlength="64" placeholder="再输入一次密码" autocomplete="new-password" /></div>' +
+        '<p class="form-error" id="wxSetupErr"></p>' +
+        '<div class="bp-acts">' +
+          '<button class="btn btn-primary" id="wxSetupSubmit" type="button">完成并登录</button>' +
+          '<button class="btn btn-ghost" id="wxSetupCancel" type="button">取消</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    setTimeout(() => $('wxSetupUser')?.focus(), 50);
+
+    const errBox = $('wxSetupErr');
+    const submitBtn = $('wxSetupSubmit');
+    const cancel = () => { mask.remove(); history.replaceState(null, '', '/index.html'); };
+    $('wxSetupCancel').addEventListener('click', cancel);
+
+    async function submit() {
+      const username = $('wxSetupUser').value.trim();
+      const password = $('wxSetupPass').value;
+      const password2 = $('wxSetupPass2').value;
+      errBox.textContent = '';
+      if (!/^[a-zA-Z0-9_\u4e00-\u9fa5]{3,20}$/.test(username)) {
+        errBox.textContent = '用户名需为 3-20 位中英文、数字或下划线';
+        return;
+      }
+      if (password.length < 6 || password.length > 64) {
+        errBox.textContent = '密码长度需为 6-64 位';
+        return;
+      }
+      if (password !== password2) {
+        errBox.textContent = '两次输入的密码不一致';
+        return;
+      }
+      submitBtn.disabled = true;
+      submitBtn.textContent = '正在创建账号…';
+      try {
+        const r = await fetch('/api/oauth/complete', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ticket, username, password })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          errBox.textContent = d.message || '创建账号失败，请重试';
+          submitBtn.disabled = false;
+          submitBtn.textContent = '完成并登录';
+          return;
+        }
+        location.href = '/index.html#/home';
+      } catch (e) {
+        errBox.textContent = '网络异常，请重试';
+        submitBtn.disabled = false;
+        submitBtn.textContent = '完成并登录';
+      }
+    }
+    submitBtn.addEventListener('click', submit);
+    mask.querySelectorAll('input').forEach((input) => {
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    });
+  }
+
   function openWechatQr(isBind) {
+    // 手机上不展示扫码框，直接走微信 OAuth；用户仍需在微信页面手动确认授权。
+    if (isMobileDevice()) {
+      location.href = '/api/oauth/wechat/start';
+      return;
+    }
     let mask = document.getElementById('wxMask');
     if (mask) mask.remove();
     mask = document.createElement('div');
@@ -1620,6 +1707,10 @@
           if (pd.status === 'done') {
             stop();
             close();
+            if (pd.setupTicket) {
+              openWechatSetup(pd.setupTicket);
+              return;
+            }
             if (pd.binding || isBind) {
               toast('微信已绑定', 'ok');
               renderMe('games');
@@ -1653,6 +1744,10 @@
       btn.title = ready
         ? (info && info.bound ? '已绑定：' + info.name : '点击授权登录 / 绑定')
         : '管理员还没配置这个平台的 Client ID / Secret';
+      if (btn.dataset.oauth === 'wechat') {
+        const label = btn.querySelector('span');
+        if (label) label.textContent = isMobileDevice() ? '微信授权' : '微信扫码';
+      }
     });
   }
 
@@ -2112,7 +2207,7 @@
       '<div class="acct-row"><b>' + label + '</b><span class="state">' + state + '</span>' + actionHTML + '</div>';
 
     const emailVal = me2.email || '';
-    const emailRow = row('邮箱', emailVal ? esc(emailVal) : '未绑定（139/163/qq/outlook）',
+    const emailRow = row('邮箱', emailVal ? esc(emailVal) : '未绑定邮箱',
       '<button data-bind-email="1" type="button">' + (emailVal ? '换绑邮箱' : '绑定邮箱') + '</button>');
 
     const phoneRow = links.phone
@@ -2641,9 +2736,8 @@
     api('/api/admin/smtp').then((d) => {
       box.innerHTML =
         '<h4 style="margin:0 0 6px;font-size:14px">邮箱服务（SMTP）</h4>' +
-        '<p class="cfg-tip">注册、登录、换绑的邮箱验证码靠它发出去。没配置时验证码直接回显在页面上；配置好就真发邮件。<br>' +
-        '主机按域名对应：163.com → <b>smtp.163.com</b>，139.com → <b>smtp.139.com</b>，qq.com → <b>smtp.qq.com</b>，outlook.com → <b>smtp.outlook.com</b>，端口统一 465。<br>' +
-        '163 / 139 在网页版「设置 → POP3/SMTP/IMAP」开启 SMTP 后会给一串<b>授权码</b>，填在下面「授权码」里（不是登录密码）。</p>' +
+        '<p class="cfg-tip">用户也可以在自己的注册/安全页面填写本人邮箱 SMTP 授权码，服务器会自动识别服务商。此卡片仅用于可选的统一发信配置。<br>' +
+        '常见主机：163/126/yeah → <b>smtp.163.com / smtp.126.com / smtp.yeah.net</b>，QQ → <b>smtp.qq.com</b>，Gmail → <b>smtp.gmail.com</b>，Outlook/Hotmail → <b>smtp.office365.com:587</b>。</p>' +
         '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0">' +
           '<div><label style="' + labelStyle + '">主机</label><input id="smtpHost" type="text" style="' + inputStyle + '" value="' + esc(d.host || '') + '" placeholder="smtp.163.com" /></div>' +
           '<div><label style="' + labelStyle + '">端口</label><input id="smtpPort" type="text" style="' + inputStyle + '" value="' + esc(String(d.port || 465)) + '" placeholder="465" /></div>' +
@@ -2667,7 +2761,13 @@
         const dom = String(email || '').split('@')[1];
         if (!dom) return '';
         const d = dom.trim().toLowerCase();
-        const map = { '163.com': 'smtp.163.com', '139.com': 'smtp.139.com', 'qq.com': 'smtp.qq.com', 'outlook.com': 'smtp.outlook.com' };
+        const map = {
+          '163.com': 'smtp.163.com', '126.com': 'smtp.126.com', 'yeah.net': 'smtp.yeah.net',
+          '139.com': 'smtp.139.com', 'qq.com': 'smtp.qq.com', 'foxmail.com': 'smtp.qq.com',
+          'gmail.com': 'smtp.gmail.com', 'outlook.com': 'smtp.office365.com',
+          'hotmail.com': 'smtp.office365.com', 'live.com': 'smtp.office365.com',
+          '263.net': 'smtp.263.net', 'petalmail.com': 'smtp.petalmail.com'
+        };
         return map[d] || ('smtp.' + d);
       };
       const userEl = $('smtpUser');
@@ -2812,7 +2912,7 @@
       '<div class="bp-box">' +
         '<h3>绑定 / 换绑邮箱</h3>' +
         '<div class="field"><label>新邮箱</label><div class="phone-line">' +
-          '<input id="beEmail" type="text" placeholder="139.com / 163.com / qq.com / outlook.com" />' +
+          '<input id="beEmail" type="text" placeholder="例如 name@163.com、name@gmail.com、name@outlook.com" />' +
           '<button class="btn btn-ghost" id="beSend" type="button">获取验证码</button></div></div>' +
         '<div class="field"><label for="beSmtpPass">新邮箱 SMTP 授权码</label>' +
           '<input id="beSmtpPass" type="text" autocomplete="off" spellcheck="false" placeholder="新邮箱的客户端授权码" />' +
@@ -3215,7 +3315,7 @@
       '</div>' +
       '<div class="pane-card">' +
         '<h3>怎么用</h3>' +
-        '<pre class="api-code"># 读取作品与源码\ncurl -H "Authorization: Bearer ghp_xxx" \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 载入新代码\ncurl -X PUT -H "Authorization: Bearer ghp_xxx" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"code":"&lt;!doctype html&gt;…","version":"v1.0.5"}\' \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 用 git 拉取 / 推送（账号名 + 令牌当密码）\ngit clone https://gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git\ngit push https://&lt;用户名&gt;:&lt;令牌&gt;@gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git HEAD:main</pre>' +
+        '<pre class="api-code"># 读取作品与源码\ncurl -H "Authorization: Bearer ghp_xxx" \\\n  ' + location.origin + '/api/games/&lt;作品ID&gt;/source\n\n# 载入新代码\ncurl -X PUT -H "Authorization: Bearer ghp_xxx" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"code":"&lt;!doctype html&gt;…","version":"v1.0.5"}\' \\\n  ' + location.origin + '/api/games/&lt;作品ID&gt;/source\n\n# 用 git 拉取 / 推送（账号名 + 令牌当密码）\ngit clone ' + location.origin + '/git/&lt;作品ID&gt;.git\ngit push https://&lt;用户名&gt;:&lt;令牌&gt;@' + location.host + '/git/&lt;作品ID&gt;.git HEAD:main</pre>' +
       '</div>';
 
     box.querySelectorAll('[data-copy]').forEach((b) => {
@@ -4986,11 +5086,19 @@
     return decodeURIComponent(m[1]);
   }
 
+  function consumeOauthSetup() {
+    const m = (location.hash || '').match(/oauth_setup=([^&]+)/);
+    if (!m) return '';
+    try { history.replaceState(null, '', '/index.html'); } catch (e) {}
+    return decodeURIComponent(m[1]);
+  }
+
   (async function boot() {
     /* 服务端渲染的首屏内容只在爬虫/无 JS 时有用，SPA 起来后移除 */
     const ssrFallback = document.getElementById('ssrFallback');
     if (ssrFallback) ssrFallback.remove();
     const oauthErr = consumeOauthError();
+    const oauthSetupTicket = consumeOauthSetup();
     refreshOauthButtons();
     try {
       const me = await api('/api/me');
@@ -5000,6 +5108,7 @@
       if (oauthErr) toast(oauthErr, 'err');
     } catch (err) {
       backToLogin(oauthErr || '');
+      if (oauthSetupTicket) openWechatSetup(oauthSetupTicket);
     }
   })();
 })();

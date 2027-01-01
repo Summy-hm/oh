@@ -15,6 +15,7 @@ const path = require('path');
 const crypto = require('crypto');
 const net = require('net');
 const tls = require('tls');
+const dns = require('dns').promises;
 const { spawn, spawnSync } = require('child_process');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -1250,6 +1251,7 @@ const OAUTH = {
 };
 
 const OAUTH_STATE = new Map();   // state -> { provider, exp, linkUserId }
+const OAUTH_SETUP = new Map();   // setupTicket -> { provider, profile, exp, tries }
 
 function oauthCfg(provider) {
   const meta = OAUTH[provider];
@@ -1293,6 +1295,21 @@ function bindOauth(user, provider, profile) {
   user.oauth[provider] = { id: String(profile.id), name: profile.name || '', at: now() };
   if (!user.avatar && profile.avatar) user.avatar = profile.avatar;
   saveDB();
+}
+
+function createOauthSetupTicket(provider, profile) {
+  const ticket = crypto.randomBytes(24).toString('hex');
+  OAUTH_SETUP.set(ticket, {
+    provider,
+    profile: {
+      id: String(profile.id),
+      name: profile.name || '',
+      avatar: profile.avatar || ''
+    },
+    exp: now() + 600e3,
+    tries: 0
+  });
+  return ticket;
 }
 
 async function oauthProfile(provider, code, redirectUri) {
@@ -1448,8 +1465,7 @@ function findOrCreateOauthUser(provider, profile, viewer) {
 
 /* ==================== 手机号登录 ==================== */
 const EMAIL_CODES = new Map();  // email -> { code, exp, purpose, tries }
-const EMAIL_DOMAINS = ['139.com', '163.com', 'qq.com', 'outlook.com'];
-const EMAIL_HINT = '支持 139.com、163.com、qq.com、outlook.com 四种邮箱';
+const EMAIL_HINT = '支持绝大多数邮箱；需在邮箱网页设置中开启 SMTP/客户端授权码';
 const EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,}$/;
 
 function normEmail(v) {
@@ -1457,8 +1473,8 @@ function normEmail(v) {
 }
 
 function emailDomainOk(email) {
-  const parts = normEmail(email).split('@');
-  return parts.length === 2 && EMAIL_DOMAINS.includes(parts[1]);
+  // 不再维护邮箱后缀白名单：只要邮箱格式合法就允许尝试，SMTP 主机按服务商/MX/通用规则发现。
+  return EMAIL_RE.test(normEmail(email));
 }
 
 function emailLookup(email) {
@@ -1654,22 +1670,57 @@ function smtpFriendly(raw) {
   return e || '邮件服务器没给出原因（多半是限流或反垃圾拦截），等一分钟再试';
 }
 
-/* 服务授权码 = 该邮箱的 SMTP 授权码：用它自己去登录 smtp.<域名> 发信，登不上就是无效码 */
-function smtpHostForEmail(email) {
-  const d = String(email.split('@')[1] || '').toLowerCase();
-  const hostMap = {
-    'outlook.com': 'smtp.office365.com',
-    'hotmail.com': 'smtp.office365.com',
-    'live.com': 'smtp.office365.com'
-  };
-  return hostMap[d] || (d ? 'smtp.' + d : '');
+/* 服务授权码 = 该邮箱的 SMTP 授权码：用它自己的发信服务器登录，登不上就是无效码。
+   这里只做自动发现；个别服务商（例如部分花瓣邮箱版本）未开放第三方 SMTP 时，
+   仍需用户在邮箱服务商处确认或由管理员配置统一 SMTP。 */
+const SMTP_HOST_MAP = {
+  '163.com': { host: 'smtp.163.com', port: 465 },
+  '126.com': { host: 'smtp.126.com', port: 465 },
+  'yeah.net': { host: 'smtp.yeah.net', port: 465 },
+  '188.com': { host: 'smtp.188.com', port: 465 },
+  'qq.com': { host: 'smtp.qq.com', port: 465 },
+  'foxmail.com': { host: 'smtp.qq.com', port: 465 },
+  'exmail.qq.com': { host: 'smtp.exmail.qq.com', port: 465 },
+  '139.com': { host: 'smtp.139.com', port: 465 },
+  '189.cn': { host: 'smtp.189.cn', port: 465 },
+  'sina.com': { host: 'smtp.sina.com', port: 465 },
+  'sina.cn': { host: 'smtp.sina.cn', port: 465 },
+  'sohu.com': { host: 'smtp.sohu.com', port: 465 },
+  'aliyun.com': { host: 'smtp.aliyun.com', port: 465 },
+  'gmail.com': { host: 'smtp.gmail.com', port: 465 },
+  'googlemail.com': { host: 'smtp.gmail.com', port: 465 },
+  'outlook.com': { host: 'smtp.office365.com', port: 587 },
+  'hotmail.com': { host: 'smtp.office365.com', port: 587 },
+  'live.com': { host: 'smtp.office365.com', port: 587 },
+  'office365.com': { host: 'smtp.office365.com', port: 587 },
+  'yahoo.com': { host: 'smtp.mail.yahoo.com', port: 465 },
+  '263.net': { host: 'smtp.263.net', port: 465 },
+  '263.com': { host: 'smtp.263.net', port: 465 },
+  'petalmail.com': { host: 'smtp.petalmail.com', port: 465 }
+};
+
+function emailDomainOf(email) {
+  return String(email || '').split('@')[1].trim().toLowerCase();
 }
-function smtpPortForHost(host) {
-  return /office365\.com$/i.test(String(host || '')) ? 587 : 465;
+
+function smtpHostForEmail(email, opts = {}) {
+  const domain = emailDomainOf(email);
+  if (opts.host) return String(opts.host).trim().toLowerCase();
+  const preset = SMTP_HOST_MAP[domain];
+  if (preset) return preset.host;
+  return domain ? 'smtp.' + domain : '';
 }
-function smtpCfgForAccount(email, pass) {
-  const host = smtpHostForEmail(email);
-  const port = smtpPortForHost(host);
+
+function smtpPortForHost(host, domain = '') {
+  if (/office365\.com|outlook\.com|hotmail\.com|live\.com/i.test(String(host || ''))) return 587;
+  if (domain && SMTP_HOST_MAP[domain]) return SMTP_HOST_MAP[domain].port;
+  return 465;
+}
+
+function smtpCfgForAccount(email, pass, opts = {}) {
+  const domain = emailDomainOf(email);
+  const host = String(opts.host || smtpHostForEmail(email)).trim().toLowerCase();
+  const port = Number(opts.port) || smtpPortForHost(host, domain);
   return {
     host,
     port,
@@ -1679,6 +1730,54 @@ function smtpCfgForAccount(email, pass) {
     secure: port === 465,
     ready: !!(host && email && pass)
   };
+}
+
+async function inferSmtpHostsByMx(domain) {
+  const hosts = [];
+  const add = (host, port) => {
+    const h = String(host || '').trim().toLowerCase();
+    if (h && !hosts.some((x) => x.host === h)) hosts.push({ host: h, port: port || 465 });
+  };
+  if (!domain) return hosts;
+  try {
+    const records = await dns.resolveMx(domain);
+    const blob = records
+      .sort((a, b) => (a.priority || 0) - (b.priority || 0))
+      .map((r) => String(r.exchange || '').toLowerCase())
+      .join(' ');
+    if (!blob) return hosts;
+    if (/google|gmail/.test(blob)) add('smtp.gmail.com', 465);
+    if (/outlook|office365|protection\.outlook/.test(blob)) add('smtp.office365.com', 587);
+    if (/mxbiz\d*\.qq\.com|exmail\.qq\.com|qq\.com/.test(blob)) add('smtp.exmail.qq.com', 465);
+    if (/mxhichina|alibaba|aliyun/.test(blob)) add('smtp.qiye.aliyun.com', 465);
+    if (/263\.net|263xmail/.test(blob)) add('smtp.263.net', 465);
+    if (/qiye\.163|ym\.163|netease|163\.com|126\.com|yeah\.net/.test(blob)) add('smtp.qiye.163.com', 465);
+  } catch (e) {
+    // 没有 MX 或 DNS 不支持时走通用主机名猜测。
+  }
+  return hosts;
+}
+
+async function smtpCandidateCfgs(email, pass, opts = {}) {
+  const domain = emailDomainOf(email);
+  const candidates = [];
+  const seen = new Set();
+  const add = (host, port) => {
+    const h = String(host || '').trim().toLowerCase();
+    if (!h || seen.has(h + ':' + port)) return;
+    seen.add(h + ':' + port);
+    candidates.push(smtpCfgForAccount(email, pass, { host: h, port }));
+  };
+
+  if (opts.host) add(opts.host, opts.port);
+  const preset = SMTP_HOST_MAP[domain];
+  if (preset) add(preset.host, preset.port);
+  for (const mx of await inferSmtpHostsByMx(domain)) add(mx.host, mx.port);
+  if (domain) {
+    add('smtp.' + domain, 465);
+    add('mail.' + domain, 465);
+  }
+  return candidates.filter((c) => c.ready);
 }
 function smtpAuthFailed(raw) {
   const e = String(raw || '');
@@ -1837,7 +1936,6 @@ async function handleApi(req, res, pathname) {
 
     if (needEmail) {
       if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
-      if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱只支持 139.com / 163.com / qq.com / outlook.com' });
       if (emailLookup(email)) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录即可' });
       const er = EMAIL_CODES.get(email);
       if (!er || er.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
@@ -1866,12 +1964,16 @@ async function handleApi(req, res, pathname) {
       return sendJSON(res, 400, { ok: false, code: 'contact_required', message: '账密注册必须绑定并验证手机号或邮箱中的一种' });
     }
 
+    const verifiedEmailRec = verifiedEmail ? EMAIL_CODES.get(verifiedEmail) : null;
     if (verifiedEmail) EMAIL_CODES.delete(verifiedEmail);
     if (verifiedPhone) PHONE_CODES.delete(verifiedPhone);
 
     const userData = {
       id: uid(), username, createdAt: nowISO(),
       email: verifiedEmail, phone: verifiedPhone, phoneVerified: !!verifiedPhone,
+      smtpPass: verifiedEmailRec && verifiedEmailRec.smtpPass ? verifiedEmailRec.smtpPass : '',
+      smtpHost: verifiedEmailRec && verifiedEmailRec.smtpHost ? verifiedEmailRec.smtpHost : '',
+      smtpPort: verifiedEmailRec && verifiedEmailRec.smtpPort ? verifiedEmailRec.smtpPort : 0,
       role: db.users.length === 0 ? 'admin' : 'user'
     };
     if (password) {
@@ -1915,7 +2017,7 @@ async function handleApi(req, res, pathname) {
     }
     const viewer = getSessionUser(req);
     const state = crypto.randomBytes(16).toString('hex');
-    OAUTH_STATE.set(state, { provider: 'wechat', exp: now() + 600e3, linkUserId: viewer ? viewer.id : '' });
+    OAUTH_STATE.set(state, { provider: 'wechat', qr: true, exp: now() + 600e3, linkUserId: viewer ? viewer.id : '' });
     const redirectUri = oauthBase(req) + '/api/oauth/wechat/callback';
     const qrUrl = 'https://open.weixin.qq.com/connect/qrconnect?appid=' + encodeURIComponent(cfg.clientId) +
       '&redirect_uri=' + encodeURIComponent(redirectUri) +
@@ -1937,7 +2039,11 @@ async function handleApi(req, res, pathname) {
     if (!rec) return sendJSON(res, 200, { ok: true, status: 'expired' });
     if (rec.done) {
       return sendJSON(res, 200, {
-        ok: true, status: 'done', binding: !!rec.done.binding,
+        ok: true,
+        status: 'done',
+        binding: !!rec.done.binding,
+        needSetup: !!rec.done.setupTicket,
+        setupTicket: rec.done.setupTicket || '',
         user: rec.done.userId ? publicUser(db.users.find((u) => u.id === rec.done.userId) || {}) : null
       });
     }
@@ -1962,9 +2068,16 @@ async function handleApi(req, res, pathname) {
     const redirectUri = oauthBase(req) + '/api/oauth/' + provider + '/callback';
     let url;
     if (provider === 'wechat') {
-      url = cfg.meta.authorize + '?appid=' + encodeURIComponent(cfg.clientId) +
+      const ua = String(req.headers['user-agent'] || '');
+      const inWechat = /MicroMessenger/i.test(ua);
+      const useMpAuth = inWechat || qp.get('mode') === 'mp';
+      const authorizeBase = useMpAuth
+        ? 'https://open.weixin.qq.com/connect/oauth2/authorize'
+        : cfg.meta.authorize;
+      const scope = useMpAuth ? 'snsapi_userinfo' : cfg.meta.scope;
+      url = authorizeBase + '?appid=' + encodeURIComponent(cfg.clientId) +
         '&redirect_uri=' + encodeURIComponent(redirectUri) +
-        '&response_type=code&scope=' + cfg.meta.scope +
+        '&response_type=code&scope=' + encodeURIComponent(scope) +
         '&state=' + state + '#wechat_redirect';
     } else {
       url = cfg.meta.authorize + '?client_id=' + encodeURIComponent(cfg.clientId) +
@@ -1988,18 +2101,18 @@ async function handleApi(req, res, pathname) {
     const state = String(qp.get('state') || '');
     const rec = OAUTH_STATE.get(state);
     if (!rec || rec.provider !== provider || rec.exp < now()) return fail('授权状态已过期，请重新点一次');
-    OAUTH_STATE.delete(state);
-    /* 微信二维码轮询需要知道这次授权已经完成 */
-    if (provider === 'wechat') {
-      OAUTH_STATE.set(state, { provider, exp: now() + 120e3, linkUserId: rec.linkUserId, done: { at: now() } });
+    if (provider !== 'wechat') OAUTH_STATE.delete(state);
+    if (qp.get('error')) {
+      OAUTH_STATE.delete(state);
+      return fail('你取消了 ' + cfg.meta.label + ' 授权');
     }
-    if (qp.get('error')) return fail('你取消了 ' + cfg.meta.label + ' 授权');
     const code = String(qp.get('code') || '');
     if (!code) return fail('授权没有返回 code');
     let profile;
     try {
       profile = await oauthProfile(provider, code, oauthBase(req) + '/api/oauth/' + provider + '/callback');
     } catch (err) {
+      OAUTH_STATE.delete(state);
       console.error('[oauth]', provider, err.message);
       return fail(err.message || '授权失败');
     }
@@ -2012,10 +2125,27 @@ async function handleApi(req, res, pathname) {
     } else if (owned) {
       target = owned;
     }
+    if (!target && provider === 'wechat' && !rec.linkUserId) {
+      // 微信首次授权后不直接生成随机账号：发一次性补全票据，由用户设置用户名和密码。
+      const setupTicket = createOauthSetupTicket('wechat', profile);
+      if (rec.qr) {
+        OAUTH_STATE.set(state, {
+          ...rec,
+          exp: now() + 120e3,
+          done: { at: now(), setupTicket, needSetup: true }
+        });
+      } else {
+        OAUTH_STATE.delete(state);
+      }
+      res.writeHead(302, { Location: '/index.html#oauth_setup=' + setupTicket });
+      return res.end();
+    }
+
     if (!target) {
       const fresh = normalizeUser({
         id: uid(),
         username: cleanUsername(profile.name, provider),
+        role: db.users.length === 0 ? 'admin' : 'user',
         oauth: {},
         avatar: profile.avatar || '',
         createdAt: nowISO(),
@@ -2030,14 +2160,76 @@ async function handleApi(req, res, pathname) {
     bindOauth(target, provider, profile);
     target.lastLoginAt = now();
     saveDB();
-    if (provider === 'wechat' && OAUTH_STATE.get(state)) {
-      OAUTH_STATE.get(state).done = { at: now(), userId: target.id, binding: !!rec.linkUserId };
+    if (provider === 'wechat') {
+      if (OAUTH_STATE.get(state)) {
+        OAUTH_STATE.get(state).done = { at: now(), userId: target.id, binding: !!rec.linkUserId };
+      }
+      setTimeout(() => OAUTH_STATE.delete(state), 120e3).unref?.();
+    } else {
+      OAUTH_STATE.delete(state);
     }
     res.writeHead(302, {
       Location: '/index.html#/home',
       'Set-Cookie': sessionCookie(req, createSessionToken(target.id), SESSION_TTL / 1000)
     });
     return res.end();
+  }
+
+  /* 第三方授权完成后补全用户名/密码（当前用于微信首次登录） */
+  if (pathname === '/api/oauth/complete' && method === 'POST') {
+    if (!hit('oauth_complete:' + clientIP(req), 12, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '尝试次数过多，请稍后再试' });
+    }
+    const body = await readBody(req);
+    const ticket = String(body.ticket || '').trim();
+    const setup = OAUTH_SETUP.get(ticket);
+    if (!setup || setup.exp < now()) {
+      OAUTH_SETUP.delete(ticket);
+      return sendJSON(res, 400, { ok: false, code: 'setup_expired', message: '授权初始化已过期，请重新用微信授权' });
+    }
+    setup.tries = (setup.tries || 0) + 1;
+    if (setup.tries > 8) {
+      OAUTH_SETUP.delete(ticket);
+      return sendJSON(res, 429, { ok: false, message: '错误次数过多，请重新授权' });
+    }
+
+    const username = String(body.username || '').trim();
+    const password = String(body.password || '');
+    if (!validUsername(username)) {
+      return sendJSON(res, 400, { ok: false, message: '账号名为 3-20 位，支持中英文、数字、下划线' });
+    }
+    if (password.length < 6 || password.length > 64) {
+      return sendJSON(res, 400, { ok: false, message: '密码长度需在 6-64 位之间' });
+    }
+    if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+      return sendJSON(res, 409, { ok: false, message: '该账号名已被注册，换一个用户名' });
+    }
+    if (findOauthUser(setup.provider, setup.profile.id)) {
+      OAUTH_SETUP.delete(ticket);
+      return sendJSON(res, 409, { ok: false, message: '这个微信已经绑定过账号，请直接登录' });
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const user = normalizeUser({
+      id: uid(),
+      username,
+      salt,
+      hash,
+      hasPassword: true,
+      role: db.users.length === 0 ? 'admin' : 'user',
+      avatar: setup.profile.avatar || '',
+      createdAt: nowISO(),
+      lastLoginAt: now()
+    });
+    ensureCodes(user);
+    db.users.push(user);
+    bindOauth(user, setup.provider, setup.profile);
+    user.lastLoginAt = now();
+    saveDB();
+    OAUTH_SETUP.delete(ticket);
+    return sendJSON(res, 200, { ok: true, user: publicUser(user) }, {
+      'Set-Cookie': sessionCookie(req, createSessionToken(user.id), SESSION_TTL / 1000)
+    });
   }
 
   /* ---- 令牌直读登录（Gitee / GitHub） ---- */
@@ -2310,10 +2502,7 @@ async function handleApi(req, res, pathname) {
       if (!viewer.email) return sendJSON(res, 400, { ok: false, message: '当前账号还没绑定邮箱，无法用邮箱验证码设置密码' });
       email = normEmail(viewer.email);
     }
-    if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
-    /* 给已登录账号发改密码码时，邮箱来自账号绑定记录；老账号可能绑定过白名单外邮箱，
-       不能在这一步把账号主人挡在改密门外。注册/新绑定仍走域名白名单。 */
-    if (purpose !== 'password' && !emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
+    if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
     const owner = emailLookup(email);
     if (purpose === 'register' && owner) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录' });
     /* login 目的不要求邮箱已注册：第一次用邮箱验证码登录时再由用户补用户名。 */
@@ -2325,26 +2514,40 @@ async function handleApi(req, res, pathname) {
     /* 授权码解析顺序：本次输入 → 当前账号已验证保存的授权码 → 可选的服务端环境变量 SMTP。
        换绑邮箱不能复用旧邮箱授权码，因此 bind 不走账号旧码兜底。 */
     const globalSmtp = smtpConfig();
-    let smtpCfg = null;
+    const explicitHost = String(body.smtpHost || '').trim();
+    const explicitPort = Number(body.smtpPort) || 0;
+    let smtpPass = '';
+    let savedHost = '';
+    let savedPort = 0;
     if (suppliedSmtpPass) {
-      smtpCfg = smtpCfgForAccount(email, suppliedSmtpPass);
+      smtpPass = suppliedSmtpPass;
     } else if (purpose === 'password' && viewer) {
-      const savedPass = viewer.smtpPass || viewer.regCode || '';
-      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+      smtpPass = viewer.smtpPass || viewer.regCode || '';
+      savedHost = viewer.smtpHost || '';
+      savedPort = Number(viewer.smtpPort) || 0;
     } else if (purpose === 'login' && owner) {
-      const savedPass = owner.smtpPass || owner.regCode || '';
-      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+      smtpPass = owner.smtpPass || owner.regCode || '';
+      savedHost = owner.smtpHost || '';
+      savedPort = Number(owner.smtpPort) || 0;
     } else if (purpose === 'regcode' && regUser) {
-      const savedPass = regUser.smtpPass || regUser.regCode || '';
-      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+      smtpPass = regUser.smtpPass || regUser.regCode || '';
+      savedHost = regUser.smtpHost || '';
+      savedPort = Number(regUser.smtpPort) || 0;
     }
-    if (!smtpCfg && globalSmtp.ready) smtpCfg = globalSmtp;
+
+    const hostOpts = explicitHost
+      ? { host: explicitHost, port: explicitPort }
+      : { host: savedHost, port: savedPort };
+    let smtpCandidates = smtpPass ? await smtpCandidateCfgs(email, smtpPass, hostOpts) : [];
+    if (!smtpPass && globalSmtp.ready) smtpCandidates.push(globalSmtp);
+    let smtpCfg = smtpCandidates[0] || null;
 
     const devMode = process.env.GH_SMTP_DEV === '1';
     if (!devMode && (!smtpCfg || !smtpCfg.ready)) {
+      const detectedHost = explicitHost || savedHost || smtpHostForEmail(email);
       const tipByPurpose = {
-        password: '请输入绑定邮箱的 SMTP 授权码（不是邮箱登录密码），服务器会通过 ' + smtpHostForEmail(email) + ' 真实发送验证码。',
-        register: '注册前请填写这个邮箱的 SMTP 授权码，服务器会通过 ' + smtpHostForEmail(email) + ' 发送注册验证码。',
+        password: '请输入绑定邮箱的 SMTP 授权码（不是邮箱登录密码），服务器会通过 ' + detectedHost + ' 真实发送验证码。',
+        register: '注册前请填写这个邮箱的 SMTP 授权码，服务器会自动识别 ' + detectedHost + ' 等发信服务器。',
         login: '首次在此服务器使用该邮箱登录时，请填写邮箱 SMTP 授权码；发送成功后可保存在本账号，下次无需重复填写。',
         bind: '换绑到新邮箱时，请填写新邮箱的 SMTP 授权码，验证码会发送到新邮箱。',
         regcode: '请填写该邮箱的 SMTP 授权码。'
@@ -2389,14 +2592,42 @@ async function handleApi(req, res, pathname) {
       });
     }
 
-    const sent = await sendEmailCode(email, code, purpose, smtpCfg);
-    if (!sent.sent) {
-      console.error('[smtp] code send failed:', purpose, maskEmail(email), sent.rawError || sent.error);
-      return sendJSON(res, sent.missingAuth ? 400 : 502, {
+    let sent = null;
+    let lastSendError = '';
+    for (const candidate of smtpCandidates) {
+      smtpCfg = candidate;
+      codeRecord.smtpHost = candidate.host;
+      codeRecord.smtpPort = candidate.port;
+      codeRecord.smtpPass = candidate.user === email ? candidate.pass : '';
+      const result = await sendEmailCode(email, code, purpose, candidate);
+      if (result.sent) {
+        sent = result;
+        break;
+      }
+      lastSendError = result.error || '邮件发送失败';
+      // 已连到服务器但授权失败时，换主机也不会让授权码变正确；只有网络/主机发现类错误才尝试备用主机。
+      if (result.missingAuth || smtpAuthFailed(lastSendError)) break;
+    }
+    if (!sent) {
+      console.error('[smtp] code send failed:', purpose, maskEmail(email), lastSendError);
+      const authLike = smtpAuthFailed(lastSendError);
+      return sendJSON(res, authLike ? 400 : 502, {
         ok: false,
-        code: sent.missingAuth ? 'smtp_auth_required' : 'smtp_send_failed',
-        message: sent.error || '邮件发送失败，请检查授权码、SMTP 服务和网络后重试'
+        code: authLike ? 'smtp_auth_failed' : 'smtp_send_failed',
+        message: smtpFriendly(lastSendError) || '邮件发送失败，请检查授权码、SMTP 服务和网络后重试'
       });
+    }
+
+    const persistSmtpUser =
+      (viewer && normEmail(viewer.email) === email && viewer) ||
+      (owner && normEmail(owner.email) === email && owner) ||
+      (regUser && normEmail(regUser.email) === email && regUser) ||
+      null;
+    if (persistSmtpUser && smtpCfg.user === email) {
+      persistSmtpUser.smtpHost = smtpCfg.host;
+      persistSmtpUser.smtpPort = smtpCfg.port;
+      if (suppliedSmtpPass) persistSmtpUser.smtpPass = suppliedSmtpPass;
+      saveDB();
     }
 
     EMAIL_CODES.set(email, codeRecord);
@@ -2454,6 +2685,9 @@ async function handleApi(req, res, pathname) {
     if (mailRec.smtpPass && mailRec.smtpPass !== codeText) {
       return sendJSON(res, 400, { ok: false, message: '授权码要和你刚才用来发验证码的那个一致（那是这个邮箱的 SMTP 授权码）' });
     }
+    if (mailRec.smtpPass) user.smtpPass = mailRec.smtpPass;
+    if (mailRec.smtpHost) user.smtpHost = mailRec.smtpHost;
+    if (mailRec.smtpPort) user.smtpPort = mailRec.smtpPort;
     EMAIL_CODES.delete(normEmail(user.email));
     user.regCode = codeText;
     user.regCodeAt = nowISO();
@@ -2478,8 +2712,11 @@ async function handleApi(req, res, pathname) {
     if (!rec || rec.exp < now()) return sendJSON(res, 400, { ok: false, message: '验证码过期了，重新获取' });
     if (rec.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '错太多次了，重新获取' }); }
     if (rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '验证码不对' }); }
-    EMAIL_CODES.delete(email);
     viewer.email = email;
+    if (rec.smtpPass) viewer.smtpPass = rec.smtpPass;
+    if (rec.smtpHost) viewer.smtpHost = rec.smtpHost;
+    if (rec.smtpPort) viewer.smtpPort = rec.smtpPort;
+    EMAIL_CODES.delete(email);
     saveDB();
     return sendJSON(res, 200, { ok: true, email });
   }
