@@ -1,7 +1,7 @@
 {
-  "version": "2.12.3",
+  "version": "2.12.4",
   "package": "gamehub-package.json",
-  "sha256": "52e55ee96d911c40257c8db648bff58435253acd7b1c3abf21e0fe064e3fb61b",
-  "notes": "兼容性修复：targetSdk 降至27，规避部分华为机型 HWUI 渲染线程 destroyed-mutex 被 bionic 直接中止。",
-  "publishedAt": "2026-12-31T14:38:36Z"
+  "sha256": "7f37f6fc6b5b57ba76d753bd4bda995dddff72d0dcd4a4ffface2fa0ec4cd4c1",
+  "notes": "诊断信息压缩去重并显示 targetSdk；沿用 targetSdk27 渲染兼容修复。",
+  "publishedAt": "2027-01-01T01:44:22Z"
 }

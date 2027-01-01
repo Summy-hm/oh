@@ -1,0 +1,35 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.4
+androidVersionCode: 12
+androidTargetSdk: 27 (compileSdk 33, minSdk 24)
+exeShellVersion: 2.11.9 (首启热更到最新业务版)
+hotUpdateChannelVersion: 2.12.4
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.4.apk
+    bytes: 65897490
+    sha256: 5448b372b85d13631dc4cfd477cb2ff53ab342512a6638abc9848da0e6f75368
+    versionCode: 12
+    targetSdk: 27
+    abis: arm64-v8a, armeabi-v7a, x86_64
+    minSdk: 24
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+signing:
+  apk: 与 code7~11 同一 debug 证书，可覆盖安装。
+  exe: 未签名，SignPath 审核中。
+
+v2.12.4 变更:
+  1. 诊断文本压缩：各日志只留尾部 10~16 行；node-stdio 过滤 WebView 噪音；
+     native-crash 按“库+偏移”去重并标注重复次数；总长度封顶约 8000 字符，
+     避免超出聊天输入/剪贴板上限。
+  2. 诊断头部新增 targetSdk 字段，便于确认安装的原生壳版本。
+  3. 沿用 code11 的 targetSdk 27，规避华为 Android12 HWUI destroyed-mutex abort。
+  注意：targetSdk 与诊断压缩均为原生改动，必须安装本 APK（code12），
+  仅应用内热更不会生效；诊断开头应显示 “2.12.4 (code 12, targetSdk 27)”。
