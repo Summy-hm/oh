@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.13.6";
+    private static final String BUILTIN_VERSION = "2.13.7";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -236,26 +236,56 @@ public class MainActivity extends Activity {
                     + " DATA_DIR=" + System.getenv("DATA_DIR"));
             listDataDir();
 
-            try {
-                // 首次引用 NodeBridge 会触发 System.loadLibrary("node"/"ghbridge")。
-                blog("before loadLibrary/installNativeCrashLogger");
-                NodeBridge.installNativeCrashLogger(dataDir.getAbsolutePath());
-                blog("native libs loaded, crash logger installed");
-            } catch (Throwable t) {
-                blog("installNativeCrashLogger failed: " + t);
+            // v2.13.7：不再加载 nodejs-mobile 的 libnode.so。华为真机已验证同一套代码在
+            // Termux 标准 Bionic Node 中可运行，因此 APK 内置 Termux arm64 Node，以独立
+            // 子进程执行；可执行文件由 fetch-termux-node.sh 改名为 libghnode.so 放在
+            // nativeLibraryDir，依赖库同目录并通过 $ORIGIN/LD_LIBRARY_PATH 解析。
+            File nativeDir = new File(getApplicationInfo().nativeLibraryDir);
+            File nodeBin = new File(nativeDir, "libghnode.so");
+            blog("external node bin=" + nodeBin.getAbsolutePath()
+                    + " exists=" + nodeBin.exists()
+                    + " canExecute=" + nodeBin.canExecute()
+                    + " nativeDir=" + nativeDir.getAbsolutePath());
+            if (!nodeBin.exists()) {
+                throw new java.io.IOException("内置 Node 运行时缺失：" + nodeBin);
             }
-            blog("node::Start enter (8MiB stack, jitless+heap-cap)");
-            int code = NodeBridge.startNodeWithArguments(
-                    new String[]{
-                            "node",
-                            "--jitless",
-                            "--max-old-space-size=384",
-                            serverJs.getAbsolutePath()
-                    });
-            blog("node::Start returned code=" + code);
+
+            ProcessBuilder pb = new ProcessBuilder(
+                    nodeBin.getAbsolutePath(), serverJs.getAbsolutePath());
+            pb.directory(dataDir);
+            pb.redirectErrorStream(true);
+
+            java.util.Map<String, String> env = pb.environment();
+            env.put("DATA_DIR", dataDir.getAbsolutePath());
+            env.put("PORT", String.valueOf(PORT));
+            env.put("NODE_ENV", "production");
+            env.put("HOME", getFilesDir().getAbsolutePath());
+            env.put("TMPDIR", getCacheDir().getAbsolutePath());
+            env.put("LD_LIBRARY_PATH", nativeDir.getAbsolutePath());
+            env.put("GAMEHUB_NODE_RUNTIME", "termux-bionic-process");
+
+            blog("starting external termux node process");
+            Process nodeProcess = pb.start();
+            blog("external node process started");
+            if (stdioLog != null) {
+                final java.io.InputStream nodeOut = nodeProcess.getInputStream();
+                new Thread(() -> {
+                    byte[] buf = new byte[8192];
+                    try (FileOutputStream out = new FileOutputStream(stdioLog, true)) {
+                        int n;
+                        while ((n = nodeOut.read(buf)) >= 0) {
+                            out.write(buf, 0, n);
+                            out.flush();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }, "node-stdio-pump").start();
+            }
+            int code = nodeProcess.waitFor();
+            blog("external node exited code=" + code);
 
             runOnUiThread(() -> showRecovery(
-                    "本地服务已退出（退出码 " + code + "）。\n"
+                    "本地 Node 进程已退出（退出码 " + code + "）。\n"
                             + "可先尝试“安全模式重启”；若反复出现，请“复制诊断信息”反馈。"));
         } catch (Throwable t) {
             blog("bootstrap throw: " + android.util.Log.getStackTraceString(t));

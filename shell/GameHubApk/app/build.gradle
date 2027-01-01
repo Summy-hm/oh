@@ -13,21 +13,21 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 22：v2.13.6 华为 ROM node::Start 原生崩溃兼容试验。
-        // 关闭原生堆指针标记、开启 largeHeap，并以 jitless/限堆参数启动 Node。
-        versionCode 22
-        versionName "2.13.6"
+        // versionCode 23：v2.13.7 改用内置 Termux/Bionic Node 独立进程。
+        // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
+        versionCode 23
+        versionName "2.13.7"
 
         ndk {
-            // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板
-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+            abiFilters 'arm64-v8a'
         }
     }
 
-    // libnode/bin/<abi>/libnode.so 与手动编译出的 src/main/jniLibs/<abi>/*.so
+    // termux-jniLibs 由 fetch-termux-node.sh 生成：libghnode.so 是可执行 Node，
+    // 其余 lib*.so 是其 Termux/Bionic 依赖。
     sourceSets {
         main {
-            jniLibs.srcDirs = ['libnode/bin', 'src/main/jniLibs']
+            jniLibs.srcDirs = ['termux-jniLibs']
         }
     }
 
