@@ -13,9 +13,9 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 12：v2.12.4 诊断文本压缩去重 + 头部显示 targetSdk；沿用 targetSdk27
-        versionCode 12
-        versionName "2.12.4"
+        // versionCode 13：v2.12.5 关闭硬件加速改软件渲染，绕开华为 ROM HWUI 渲染线程 UAF/SIGSEGV
+        versionCode 13
+        versionName "2.12.5"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板

@@ -5,9 +5,13 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
+    <!-- 关闭硬件加速：部分华为 ROM(Android12) 的 HWUI RenderThread 存在
+         释放后使用，启动加载页即 FORTIFY destroyed-mutex / SIGSEGV。
+         软件渲染绕开该系统路径；WebView 仍可正常显示（软件合成）。 -->
     <application
         android:allowBackup="true"
         android:extractNativeLibs="true"
+        android:hardwareAccelerated="false"
         android:label="GameHub"
         android:icon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"

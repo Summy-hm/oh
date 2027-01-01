@@ -1,0 +1,36 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.5
+androidVersionCode: 13
+androidTargetSdk: 27 (compileSdk 33, minSdk 24)
+hardwareAccelerated: false (软件渲染)
+exeShellVersion: 2.11.9 (首启热更到最新业务版)
+hotUpdateChannelVersion: 2.12.5
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.5.apk
+    bytes: 65897510
+    sha256: 91aa8eab2d06a56f4f118f44bd8f5f6ac1882091d7a20a143370465967de356e
+    versionCode: 13
+    targetSdk: 27
+    abis: arm64-v8a, armeabi-v7a, x86_64
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+signing: 与 code7~12 同一 debug 证书，可覆盖安装。
+
+根因与处置:
+  code12(targetSdk27) 真机仍崩：native-crash 依旧为
+  pthread_mutex_lock -> libc++ recursive_mutex -> libhwui 渲染线程，
+  且 node-stdio 出现多次 "exiting due to SIG_DFL handler for signal 11"。
+  说明是华为 Android12 HWUI 的释放后使用/内存破坏，destroyed-mutex 与
+  SIGSEGV 是同一问题的不同表现，降 targetSdk 只能关掉部分 FORTIFY abort，
+  修不了 UAF。code13 在 AndroidManifest 对 application 设置
+  android:hardwareAccelerated="false"，整体改软件渲染，绕开 HWUI
+  RenderThread 缺陷路径。WebView 仍可软件合成显示；复杂 Canvas/CSS 动画
+  性能可能略降，以“能稳定打开”优先。若软件渲染后 WebView 内游戏明显卡顿，
+  后续可改为“原生加载页软件渲染 + WebView 独立硬件加速进程/Activity”。

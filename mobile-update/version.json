@@ -1,7 +1,7 @@
 {
-  "version": "2.12.4",
+  "version": "2.12.5",
   "package": "gamehub-package.json",
-  "sha256": "7f37f6fc6b5b57ba76d753bd4bda995dddff72d0dcd4a4ffface2fa0ec4cd4c1",
-  "notes": "诊断信息压缩去重并显示 targetSdk；沿用 targetSdk27 渲染兼容修复。",
-  "publishedAt": "2027-01-01T01:44:22Z"
+  "sha256": "132d8e04ce0109f4f0800b62f93fb24787b4272692f291969a20de899186d063",
+  "notes": "关闭硬件加速改用软件渲染，绕开部分华为机型 HWUI 渲染线程崩溃。",
+  "publishedAt": "2027-01-01T01:49:18Z"
 }
