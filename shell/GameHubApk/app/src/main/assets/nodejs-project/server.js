@@ -81,7 +81,7 @@ function normalizeUser(u) {
       role: 'user', followers: [], following: [], notifications: [], redeemCodes: [],
       nextCodeAt: 0, lastSeenAt: 0, createdAt: new Date().toISOString(),
       phone: '', phoneVerified: false, email: '', oauth: {}, avatar: '', hasPassword: true, name: '', bio: '', twofa: null,
-      tokens: [], recovery: null, regCode: ''
+      tokens: [], recovery: null, regCode: '', smtpPass: ''
     },
     u
   );
@@ -1657,39 +1657,60 @@ function smtpFriendly(raw) {
 /* 服务授权码 = 该邮箱的 SMTP 授权码：用它自己去登录 smtp.<域名> 发信，登不上就是无效码 */
 function smtpHostForEmail(email) {
   const d = String(email.split('@')[1] || '').toLowerCase();
-  return d ? 'smtp.' + d : '';
+  const hostMap = {
+    'outlook.com': 'smtp.office365.com',
+    'hotmail.com': 'smtp.office365.com',
+    'live.com': 'smtp.office365.com'
+  };
+  return hostMap[d] || (d ? 'smtp.' + d : '');
+}
+function smtpPortForHost(host) {
+  return /office365\.com$/i.test(String(host || '')) ? 587 : 465;
 }
 function smtpCfgForAccount(email, pass) {
   const host = smtpHostForEmail(email);
-  return { host, port: 465, user: email, pass: String(pass || ''), from: email, secure: true, ready: !!(host && email && pass) };
+  const port = smtpPortForHost(host);
+  return {
+    host,
+    port,
+    user: email,
+    pass: String(pass || ''),
+    from: email,
+    secure: port === 465,
+    ready: !!(host && email && pass)
+  };
 }
 function smtpAuthFailed(raw) {
   const e = String(raw || '');
   return /535|534|530|authentication|auth failed|invalid user|login fail|认证|授权码/i.test(e);
 }
 
-async function sendEmailCode(email, code, purpose, asPass) {
+async function sendEmailCode(email, code, purpose, cfg) {
   if (process.env.GH_SMTP_DEV === '1') return { sent: false, dev: true };
-  const cfg = asPass ? smtpCfgForAccount(email, asPass) : smtpConfig();
-  const subject = 'GameHub 账号确认信息（5 分钟内有效）';
+  if (!cfg || !cfg.ready) {
+    return { sent: false, dev: false, missingAuth: true, error: '缺少 SMTP 授权码，邮件没有发送' };
+  }
+  const actionText =
+    purpose === 'register' ? '用这个邮箱注册 GameHub 账号'
+      : purpose === 'bind' ? '把邮箱绑定或换绑到 GameHub 账号'
+      : purpose === 'password' ? '验证身份并设置/修改 GameHub 密码'
+      : purpose === 'regcode' ? '给账号设置邮箱 SMTP 授权码'
+      : '用这个邮箱登录 GameHub';
+  const subject = 'GameHub 验证码 ' + code + '（5 分钟内有效）';
   const body =
     '你好：\n\n' +
-    '这是一封来自 GameHub 的账号通知。有人正在' +
-    (purpose === 'register' ? '用这个邮箱注册 GameHub 账号'
-      : purpose === 'bind' ? '把邮箱绑定到 GameHub 账号'
-      : purpose === 'regcode' ? '给账号设置服务授权码（设置前必须先用这个邮箱验证一次）'
-      : '用这个邮箱登录 GameHub') +
-    '，' +
-    '本次确认码为：' + code + '\n\n' +
+    '这是一封来自 GameHub 的账号通知。有人正在' + actionText + '，\n' +
+    '本次验证码为：' + code + '\n\n' +
     '说明：\n' +
-    '1. 确认码 5 分钟内有效，只能输入一次。\n' +
-    '2. 请勿把确认码转发给任何人，GameHub 不会向你索要它。\n' +
-    '3. 如果不是你本人操作，说明有人误填了你的邮箱，忽略并删除这封邮件即可，' +
-    '你的邮箱不会被占用，账号也不会被创建。\n\n' +
+    '1. 验证码 5 分钟内有效，只能使用一次。\n' +
+    '2. 请勿把验证码或邮箱授权码转发给任何人，GameHub 不会通过邮件索要它们。\n' +
+    '3. 如果不是你本人操作，请忽略并删除这封邮件，必要时修改邮箱密码。\n\n' +
     '—— GameHub 独立游戏发布平台（自动发出，无需回复）';
-  if (!cfg.ready) return { sent: false, dev: true };
   const r = await smtpSend(cfg, email, subject, body);
-  return { sent: r.ok, dev: false, error: r.error };
+  if (!r.ok) {
+    return { sent: false, dev: false, error: smtpFriendly(r.error), rawError: r.error };
+  }
+  return { sent: true, dev: false };
 }
 
 const PHONE_CODES = new Map();  // phone -> { code, exp, username, tries }
@@ -2215,12 +2236,13 @@ async function handleApi(req, res, pathname) {
   /* 管理员统一 SMTP 配置已移除：本版本不连接外部邮件服务，验证码直接回显，
      也不再需要 SMTP_HOST/SMTP_USER/SMTP_PASS 等环境变量。 */
 
-  /* ---- 邮箱验证码 ---- */
+  /* ---- 邮箱验证码：使用邮箱自身的 SMTP 授权码真实发送 ---- */
   if (pathname === '/api/email/code' && method === 'POST') {
     if (!hit('email:' + clientIP(req), 8, 600e3)) return sendJSON(res, 429, { ok: false, message: '获取太频繁，等几分钟再试' });
     const body = await readBody(req);
     let email = normEmail(body.email);
     const purpose = String(body.purpose || 'register');
+    const suppliedSmtpPass = String(body.smtpPass || '').trim();
     const viewer = getSessionUser(req);
     /* 补授权码：邮箱由补码票决定，用户不用再填，也防止把码发到别人的邮箱 */
     let regUser = null;
@@ -2245,12 +2267,46 @@ async function handleApi(req, res, pathname) {
     if (purpose !== 'password' && !emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
     const owner = emailLookup(email);
     if (purpose === 'register' && owner) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录' });
-    /* 免授权码模式：注册 / 登录 / 绑定都不再要求 SMTP 服务授权码。 */
-    /* login 目的不再要求邮箱已注册：第一次用邮箱验证码登录会自动建号 */
+    /* login 目的不要求邮箱已注册：第一次用邮箱验证码登录时再由用户补用户名。 */
     if (purpose === 'bind') {
       if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
       if (owner && owner.id !== viewer.id) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经绑定到别的账号了' });
     }
+
+    /* 授权码解析顺序：本次输入 → 当前账号已验证保存的授权码 → 可选的服务端环境变量 SMTP。
+       换绑邮箱不能复用旧邮箱授权码，因此 bind 不走账号旧码兜底。 */
+    const globalSmtp = smtpConfig();
+    let smtpCfg = null;
+    if (suppliedSmtpPass) {
+      smtpCfg = smtpCfgForAccount(email, suppliedSmtpPass);
+    } else if (purpose === 'password' && viewer) {
+      const savedPass = viewer.smtpPass || viewer.regCode || '';
+      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+    } else if (purpose === 'login' && owner) {
+      const savedPass = owner.smtpPass || owner.regCode || '';
+      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+    } else if (purpose === 'regcode' && regUser) {
+      const savedPass = regUser.smtpPass || regUser.regCode || '';
+      if (savedPass) smtpCfg = smtpCfgForAccount(email, savedPass);
+    }
+    if (!smtpCfg && globalSmtp.ready) smtpCfg = globalSmtp;
+
+    const devMode = process.env.GH_SMTP_DEV === '1';
+    if (!devMode && (!smtpCfg || !smtpCfg.ready)) {
+      const tipByPurpose = {
+        password: '请输入绑定邮箱的 SMTP 授权码（不是邮箱登录密码），服务器会通过 ' + smtpHostForEmail(email) + ' 真实发送验证码。',
+        register: '注册前请填写这个邮箱的 SMTP 授权码，服务器会通过 ' + smtpHostForEmail(email) + ' 发送注册验证码。',
+        login: '首次在此服务器使用该邮箱登录时，请填写邮箱 SMTP 授权码；发送成功后可保存在本账号，下次无需重复填写。',
+        bind: '换绑到新邮箱时，请填写新邮箱的 SMTP 授权码，验证码会发送到新邮箱。',
+        regcode: '请填写该邮箱的 SMTP 授权码。'
+      };
+      return sendJSON(res, 400, {
+        ok: false,
+        code: 'smtp_auth_required',
+        message: tipByPurpose[purpose] || '请填写邮箱 SMTP 授权码后再获取验证码。'
+      });
+    }
+
     const prev = EMAIL_CODES.get(email);
     if (prev && prev.sentAt && now() - prev.sentAt < 55000) {
       return sendJSON(res, 429, {
@@ -2258,25 +2314,48 @@ async function handleApi(req, res, pathname) {
         message: '刚发过一封，还没到一分钟，先看看收件箱（也可能在垃圾邮件里）；邮箱服务商限制一分钟只能发一封'
       });
     }
-    /* 不连接外部 SMTP、不要求授权码：生成验证码并直接在响应中回显，
-       由前端展示给当前操作者（适合自建 / 本地 / 内网与无邮箱服务部署）。 */
+
     const code = String(crypto.randomInt(100000, 1000000));
-    EMAIL_CODES.set(email, {
+    const codeRecord = {
       code,
       exp: now() + 300e3,
       purpose: purpose === 'bind' ? 'bind' : purpose,
       tries: 0,
-      userId: viewer ? viewer.id : (regUser ? regUser.id : ''),
+      userId: viewer ? viewer.id : (regUser ? regUser.id : (owner ? owner.id : '')),
       sentAt: now(),
-      smtpPass: '',
+      smtpPass: smtpCfg && smtpCfg.user === email ? smtpCfg.pass : '',
+      smtpHost: smtpCfg ? smtpCfg.host : '',
       smtpOk: true
-    });
+    };
+
+    /* 仅显式设置 GH_SMTP_DEV=1 的开发模式允许回显验证码；正式 APK/EXE/线上均真实发信。 */
+    if (devMode) {
+      EMAIL_CODES.set(email, codeRecord);
+      return sendJSON(res, 200, {
+        ok: true,
+        sent: false,
+        dev: true,
+        code,
+        message: '开发模式：验证码是 ' + code + '（5 分钟内有效）'
+      });
+    }
+
+    const sent = await sendEmailCode(email, code, purpose, smtpCfg);
+    if (!sent.sent) {
+      console.error('[smtp] code send failed:', purpose, maskEmail(email), sent.rawError || sent.error);
+      return sendJSON(res, sent.missingAuth ? 400 : 502, {
+        ok: false,
+        code: sent.missingAuth ? 'smtp_auth_required' : 'smtp_send_failed',
+        message: sent.error || '邮件发送失败，请检查授权码、SMTP 服务和网络后重试'
+      });
+    }
+
+    EMAIL_CODES.set(email, codeRecord);
     return sendJSON(res, 200, {
       ok: true,
-      sent: false,
-      dev: true,
-      code,
-      message: '验证码是 ' + code + '（5 分钟内有效）'
+      sent: true,
+      dev: false,
+      message: '验证码已发送到 ' + maskEmail(email) + '，5 分钟内有效；没收到时请看垃圾邮件。'
     });
   }
 
@@ -2352,14 +2431,6 @@ async function handleApi(req, res, pathname) {
     if (rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '验证码不对' }); }
     EMAIL_CODES.delete(email);
     viewer.email = email;
-    // 发码时已用该授权码登录 SMTP（rec.smtpPass），绑定后存为账号服务授权码；
-    // dev 回退（未真实发信）时 smtpPass 为空，不覆盖已有授权码。
-    if (rec.smtpPass) {
-      viewer.regCode = rec.smtpPass;
-      viewer.regCodeAt = nowISO();
-      viewer.regCodeVerifiedAt = nowISO();
-      viewer.regCodeSmtp = true;
-    }
     saveDB();
     return sendJSON(res, 200, { ok: true, email });
   }
@@ -3274,7 +3345,8 @@ async function handleApi(req, res, pathname) {
       hasRecovery: !!(user.recovery && user.recovery.hash),
       hasEmail: !!user.email,
       email: user.email ? maskEmail(user.email) : '',
-      hasPassword: user.hasPassword !== false
+      hasPassword: user.hasPassword !== false,
+      hasSmtpPass: !!(user.smtpPass || user.regCode)
     });
   }
 

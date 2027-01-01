@@ -620,9 +620,9 @@
           <input id="lgCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" autocomplete="one-time-code" />
         </div>
         <div class="field hidden" id="lgRegCodeField">
-          <div class="lbl-line"><label for="lgRegCode">服务授权码（= 这个邮箱的 SMTP 授权码）</label><button class="i-btn" id="lgRegCodeInfo" type="button" aria-label="服务授权码是什么、怎么获取">i</button></div>
-          <input id="lgRegCode" type="text" placeholder="这个邮箱的 SMTP / 客户端授权码" autocomplete="off" spellcheck="false" />
-          <p class="hint">检测到这个邮箱还没有注册：先填这个邮箱的 SMTP 授权码，服务器拿它登录邮件服务器把验证码发过来；码不对就发不出，也就建不了号。</p>
+          <div class="lbl-line"><label for="lgRegCode">邮箱 SMTP 授权码</label><button class="i-btn" id="lgRegCodeInfo" type="button" aria-label="SMTP 授权码是什么、怎么获取">i</button></div>
+          <input id="lgRegCode" type="text" placeholder="邮箱服务商生成的客户端授权码，不是登录密码" autocomplete="off" spellcheck="false" />
+          <p class="hint">服务器会按邮箱域名连接 <code>smtp.163.com:465</code> 等 SMTP 服务真实发信；本站已保存过授权码时可留空。</p>
         </div>
         <div class="field">
           <label for="username">账号名或邮箱</label>
@@ -637,8 +637,9 @@
           <input id="confirm" name="confirm" type="password" maxlength="64" placeholder="再输入一次密码" autocomplete="new-password" />
         </div>
         <div class="field hidden" data-reg id="regCodeField">
-          <div class="lbl-line"><label for="regCode">服务授权码（= 这个邮箱的 SMTP 授权码）</label><button class="i-btn" id="regCodeInfo" type="button" aria-label="服务授权码是什么、怎么获取">i</button></div>
-          <input id="regCode" type="text" maxlength="64" placeholder="这个邮箱的 SMTP / 客户端授权码" autocomplete="off" />
+          <div class="lbl-line"><label for="regCode">邮箱 SMTP 授权码</label><button class="i-btn" id="regCodeInfo" type="button" aria-label="SMTP 授权码是什么、怎么获取">i</button></div>
+          <input id="regCode" type="text" maxlength="128" placeholder="邮箱服务商生成的客户端授权码，不是登录密码" autocomplete="off" spellcheck="false" />
+          <p class="hint">注册验证码通过这个授权码连接邮箱 SMTP 服务发出；认证失败时不会生成账号。</p>
         </div>
         <div class="field hidden" data-reg id="regEmailField">
           <label for="regEmail">邮箱</label>
@@ -776,7 +777,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101b';
+  const BUILD_TAG = '20270101c';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -888,6 +889,7 @@
     if (!res.ok || data.ok === false) {
       const err = new Error(data.message || '请求失败');
       err.status = res.status;
+      err.code = data.code || '';
       err.data = data;
       throw err;
     }
@@ -1077,7 +1079,8 @@
     $('password').closest('.field').classList.toggle('hidden', isEmail);
     $('lgEmailField').classList.toggle('hidden', !isEmail);
     $('lgCodeField').classList.toggle('hidden', !isEmail);
-    if (!isEmail) { $('lgRegCodeField').classList.add('hidden'); $('lgRegCode').value = ''; }
+    $('lgRegCodeField').classList.toggle('hidden', !isEmail);
+    if (!isEmail) $('lgRegCode').value = '';
     $('authSubmit').textContent = isEmail ? '邮箱验证码登录' : '进入 GameHub';
     $('authError').classList.remove('show');
   }
@@ -1103,10 +1106,13 @@
       $('lgRegCodeField').classList.add('hidden');
       $('username').closest('.field').classList.remove('hidden');
       $('password').closest('.field').classList.remove('hidden');
-      api('/api/register/mode').then((d) => {
+      api('/api/register/mode').then(() => {
         const el = $('regCodeField');
-        if (el) el.classList.toggle('hidden', !d.requireCode);
-      }).catch(() => {});
+        if (el) el.classList.remove('hidden');
+      }).catch(() => {
+        const el = $('regCodeField');
+        if (el) el.classList.remove('hidden');
+      });
     }
   }
 
@@ -1128,8 +1134,8 @@
         '<h4>它是什么</h4>' +
         '<p>就是你这个邮箱的 <b>SMTP / 客户端授权码</b>，一串十几位的专用密码，由邮箱服务商生成。它<b>不是邮箱登录密码</b>。</p>' +
         '<h4>它有什么用</h4>' +
-        '<p>GameHub 拿它去登录 <code>smtp.你的邮箱域名</code>，把验证码邮件发到你自己邮箱。它认证不过，信就发不出去——注册、邮箱验证码登录、补授权码三条路都走不通。</p>' +
-        '<p>所以它同时干两件事：证明这个邮箱确实是你的，以及充当发信的钥匙。</p>' +
+        '<p>GameHub 拿它去登录 <code>smtp.你的邮箱域名:465</code>，把注册、登录、换绑或修改密码的验证码邮件发到你自己邮箱。它认证不过，信就发不出去。</p>' +
+        '<p>所以它同时干两件事：证明这个邮箱确实是你的，以及充当本次 SMTP 发信的钥匙。授权码只在本次发信和 5 分钟验证码校验期间使用，验证码用完即清除。</p>' +
         '<h4>在哪获取</h4>' +
         '<ul>' +
           '<li><b>QQ 邮箱</b>：设置 → 账号与安全 → 安全设置 → 开启「POP3/SMTP 服务」→ 生成 16 位授权码</li>' +
@@ -1152,7 +1158,7 @@
       if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esc); }
     });
   }
-  ['regCodeInfo', 'lgRegCodeInfo'].forEach((id) => {
+  ['regCodeInfo', 'lgRegCodeInfo', 'pwSmtpInfo'].forEach((id) => {
     const b = document.getElementById(id);
     if (b) b.addEventListener('click', openRegCodeInfo);
   });
@@ -1161,16 +1167,16 @@
   $('lmEmail').addEventListener('click', () => setLoginMethod('email'));
   $('lgSend').addEventListener('click', async () => {
     const email = ($('lgEmail').value || '').trim();
+    const smtpPass = ($('lgRegCode') ? $('lgRegCode').value : '').trim();
     if (!email) return toast('先填邮箱', 'err');
-    const rcField = $('lgRegCodeField');
-    if (rcField) rcField.classList.add('hidden');
     $('lgSend').disabled = true;
     try {
-      const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'login' } });
+      const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'login', smtpPass } });
       toast(d.message, 'ok');
       if (d.dev && d.code) $('lgCode').value = d.code;
     } catch (err) {
       toast(err.message, 'err');
+      if (err.code === 'smtp_auth_required' && $('lgRegCode')) $('lgRegCode').focus();
     }
     finally { setTimeout(() => { $('lgSend').disabled = false; }, 4000); }
   });
@@ -1187,13 +1193,22 @@
     const phoneBtn = $('regPhoneSend');
     if (mailBtn) mailBtn.addEventListener('click', async () => {
       const email = ($('regEmail').value || '').trim();
+      const smtpPass = ($('regCode') ? $('regCode').value : '').trim();
       if (!email) return toast('先填邮箱', 'err');
+      if (!smtpPass) {
+        toast('先填这个邮箱的 SMTP 授权码', 'err');
+        if ($('regCode')) $('regCode').focus();
+        return;
+      }
       mailBtn.disabled = true;
       try {
-        const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'register' } });
-        toast(d.message, d.dev ? 'ok' : 'ok');
+        const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'register', smtpPass } });
+        toast(d.message, 'ok');
         if (d.dev && d.code) $('regEmailCode').value = d.code;
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) {
+        toast(err.message, 'err');
+        if (err.code === 'smtp_auth_required' && $('regCode')) $('regCode').focus();
+      }
       finally { setTimeout(() => { mailBtn.disabled = false; }, 4000); }
     });
     if (phoneBtn) phoneBtn.addEventListener('click', async () => {
@@ -2485,7 +2500,9 @@
       $('rcGateSend').addEventListener('click', async () => {
         $('rcGateSend').disabled = true;
         try {
-          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'regcode', ticket } });
+          const gatePass = ($('rcGateInput').value || '').trim();
+          if (!gatePass) { $('rcGateTip').textContent = '先填这个邮箱的 SMTP 授权码'; $('rcGateInput').focus(); return; }
+          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'regcode', ticket, smtpPass: gatePass } });
           if (d.dev && d.code) { $('rcGateCode').value = d.code; }
           $('rcGateTip').textContent = d.message || '验证码已发出';
           $('rcGateCode').focus();
@@ -2527,9 +2544,12 @@
     mask.innerHTML =
       '<div class="bp-box">' +
         '<h3>绑定 / 换绑邮箱</h3>' +
-        '<div class="field"><label>邮箱</label><div class="phone-line">' +
+        '<div class="field"><label>新邮箱</label><div class="phone-line">' +
           '<input id="beEmail" type="text" placeholder="139.com / 163.com / qq.com / outlook.com" />' +
           '<button class="btn btn-ghost" id="beSend" type="button">获取验证码</button></div></div>' +
+        '<div class="field"><label for="beSmtpPass">新邮箱 SMTP 授权码</label>' +
+          '<input id="beSmtpPass" type="text" autocomplete="off" spellcheck="false" placeholder="新邮箱的客户端授权码" />' +
+          '<p class="hint">换绑验证码会通过新邮箱的 SMTP 服务发出，不能复用旧邮箱授权码。</p></div>' +
         '<div class="field"><label>邮箱验证码</label><input id="beCode" type="text" inputmode="numeric" maxlength="6" placeholder="6 位数字" /></div>' +
         '<p class="hint" id="beTip"></p>' +
         '<div class="bp-acts"><button class="btn btn-ghost" id="beCancel" type="button">取消</button>' +
@@ -2539,14 +2559,17 @@
     mask.addEventListener('click', (e) => { if (e.target === mask || e.target.id === 'beCancel') mask.remove(); });
     $('beSend').addEventListener('click', async () => {
       const email = $('beEmail').value.trim();
+      const smtpPass = $('beSmtpPass').value.trim();
       if (!email) return ($('beTip').textContent = '先填邮箱');
+      if (!smtpPass) return ($('beTip').textContent = '填新邮箱的 SMTP 授权码后再发验证码');
       $('beSend').disabled = true;
       try {
-        const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'bind' } });
+        const d = await api('/api/email/code', { method: 'POST', body: { email, purpose: 'bind', smtpPass } });
         $('beTip').textContent = d.message;
         if (d.dev && d.code) $('beCode').value = d.code;
       } catch (err) {
         $('beTip').textContent = err.message;
+        if (err.code === 'smtp_auth_required') $('beSmtpPass').focus();
       } finally {
         setTimeout(() => { $('beSend').disabled = false; }, 4000);
       }
@@ -2908,6 +2931,7 @@
 
     const pwHasEmail = !!(data.hasEmail || (state.user && state.user.email));
     const pwEmailMask = data.email || (state.user && state.user.email) || '';
+    const pwHasSmtp = !!data.hasSmtpPass;
     let pwMode = data.hasPassword ? 'old' : 'email';
 
     box.innerHTML =
@@ -2954,10 +2978,15 @@
         '<div class="field" id="pwOldBox" style="' + (pwMode === 'old' ? '' : 'display:none') + '"><label for="pwOld">原密码</label>' +
           '<input id="pwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>' +
         (pwHasEmail
-          ? '<div class="field" id="pwEmailBox" style="' + (pwMode === 'email' ? '' : 'display:none') + '"><label for="pwCode">邮箱验证码</label><div class="phone-line">' +
+          ? '<div class="field" id="pwEmailBox" style="' + (pwMode === 'email' ? '' : 'display:none') + '">' +
+            '<div class="field"><div class="lbl-line"><label for="pwSmtpPass">邮箱 SMTP 授权码' + (pwHasSmtp ? '（已保存，可留空）' : '（必填）') + '</label>' +
+              '<button class="i-btn" id="pwSmtpInfo" type="button" aria-label="SMTP 授权码是什么">i</button></div>' +
+            '<input id="pwSmtpPass" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="' + (pwHasSmtp ? '留空则使用已保存授权码；更换时输入新码' : '邮箱服务商生成的客户端授权码') + '" />' +
+            '<p class="hint">服务器会连接 <code>smtp.邮箱域名:465</code> 真实发信，不会再把验证码显示在页面上。</p></div>' +
+            '<label for="pwCode">邮箱验证码</label><div class="phone-line">' +
             '<input id="pwCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />' +
             '<button class="btn btn-ghost" id="pwSend" type="button">获取验证码</button></div>' +
-            (pwEmailMask ? '<p class="hint">使用账号绑定邮箱 <b>' + esc(pwEmailMask) + '</b>；本地/自建模式下验证码会直接显示在提示中。</p>' : '') +
+            (pwEmailMask ? '<p class="hint">验证码发送到账号绑定邮箱 <b>' + esc(pwEmailMask) + '</b>；没收到时请查看垃圾邮件。</p>' : '') +
             '</div>'
           : (!data.hasPassword ? '<p class="form-err">当前账号没有绑定邮箱，无法用邮箱验证码设置密码；请先绑定邮箱，或使用修复代码重置。</p>' : '')) +
         '<div class="field"><label for="pwNew">新密码</label>' +
@@ -2975,6 +3004,8 @@
     box.querySelectorAll('[data-copy]').forEach((b) => {
       b.addEventListener('click', () => copyText(b.dataset.copy));
     });
+    const pwInfoBtn = $('pwSmtpInfo');
+    if (pwInfoBtn) pwInfoBtn.addEventListener('click', openRegCodeInfo);
 
     $('tkCreate').addEventListener('click', async () => {
       const name = $('tkName').value.trim();
@@ -3096,15 +3127,22 @@
     if (pwSendBtn) {
       pwSendBtn.addEventListener('click', async () => {
         const errBox = $('pwErr');
+        const smtpPass = $('pwSmtpPass') ? $('pwSmtpPass').value.trim() : '';
         errBox.textContent = '';
+        if (!smtpPass && !data.hasSmtpPass) {
+          errBox.textContent = '先填这个邮箱的 SMTP 授权码；它不是邮箱登录密码。';
+          if ($('pwSmtpPass')) $('pwSmtpPass').focus();
+          return;
+        }
         pwSendBtn.disabled = true;
         try {
-          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'password' } });
+          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'password', smtpPass } });
           toast(d.message, 'ok');
           if (d.dev && d.code && $('pwCode')) $('pwCode').value = d.code;
         } catch (err) {
           errBox.textContent = err.message;
           toast(err.message, 'err');
+          if (err.code === 'smtp_auth_required' && $('pwSmtpPass')) $('pwSmtpPass').focus();
         } finally {
           setTimeout(() => { pwSendBtn.disabled = false; }, 4000);
         }
