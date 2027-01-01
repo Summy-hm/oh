@@ -776,7 +776,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20261223a';
+  const BUILD_TAG = '20270101a';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -1226,7 +1226,22 @@
       try {
         const d = await api('/api/email/login', { method: 'POST', body: { email, code } });
         if (d.twofa) { showTwofa(d.ticket, d.methods || {}); return; }
-        if (d.created) toast('这个邮箱还没有账号，已自动建号：' + (d.username || ''), 'ok');
+        if (d.needRegister) {
+          /* 不预填用户名：139/163 邮箱前缀常常就是手机号，不能默认当成用户名暴露。 */
+          setAuthMode('register');
+          $('regEmail').value = d.email || email;
+          $('regEmailCode').value = code;
+          $('regPhone').value = '';
+          $('regPhoneCode').value = '';
+          $('username').value = '';
+          $('password').value = '';
+          $('confirm').value = '';
+          const tip = $('authError');
+          tip.textContent = '这个邮箱还没注册。请自己设置用户名和密码完成注册（不建议直接用邮箱前缀当用户名）。';
+          tip.classList.add('show');
+          setTimeout(() => { try { $('username').focus(); } catch (e) {} }, 60);
+          return;
+        }
         state.user = d.user;
         $('authForm').reset();
         await enterApp();
@@ -1235,7 +1250,7 @@
         errBox.classList.add('show');
       } finally {
         btnE.disabled = false;
-        btnE.textContent = '邮箱验证码登录';
+        btnE.textContent = state.authMode === 'register' ? '注册并进入' : '邮箱验证码登录';
       }
       return;
     }
@@ -2921,6 +2936,25 @@
         '<p class="form-err" id="rcErr"></p>' +
       '</div>' +
       '<div class="pane-card">' +
+        '<h3>' + (data.hasPassword ? '修改密码' : '设置密码') + '</h3>' +
+        (data.hasPassword
+          ? '<p class="hint">输入原密码和新密码即可修改；改完下次登录用新密码，当前已登录状态不受影响。</p>'
+          : '<p class="hint">当前账号还没有密码（通过邮箱验证码或第三方登录创建）。用绑定邮箱收一次验证码就能设置密码，之后也能用账号名 + 密码登录。' +
+            (state.user && state.user.email ? '验证码发送到 <b>' + esc(state.user.email) + '</b>。' : '') + '</p>') +
+        (data.hasPassword
+          ? '<div class="field"><label for="pwOld">原密码</label>' +
+            '<input id="pwOld" type="password" maxlength="64" autocomplete="current-password" placeholder="当前密码" /></div>'
+          : '<div class="field"><label for="pwCode">邮箱验证码</label><div class="phone-line">' +
+            '<input id="pwCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 位验证码" />' +
+            '<button class="btn btn-ghost" id="pwSend" type="button">获取验证码</button></div></div>') +
+        '<div class="field"><label for="pwNew">新密码</label>' +
+          '<input id="pwNew" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 6 位" /></div>' +
+        '<div class="field"><label for="pwNew2">确认新密码</label>' +
+          '<input id="pwNew2" type="password" maxlength="64" autocomplete="new-password" placeholder="再输入一次新密码" /></div>' +
+        '<button class="btn btn-primary" id="pwGo" type="button" style="width:100%;padding:11px">保存新密码</button>' +
+        '<p class="form-err" id="pwErr"></p>' +
+      '</div>' +
+      '<div class="pane-card">' +
         '<h3>怎么用</h3>' +
         '<pre class="api-code"># 读取作品与源码\ncurl -H "Authorization: Bearer ghp_xxx" \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 载入新代码\ncurl -X PUT -H "Authorization: Bearer ghp_xxx" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"code":"&lt;!doctype html&gt;…","version":"v1.0.5"}\' \\\n  https://gamehub-10g3r3iy.maozi.io/api/games/&lt;作品ID&gt;/source\n\n# 用 git 拉取 / 推送（账号名 + 令牌当密码）\ngit clone https://gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git\ngit push https://&lt;用户名&gt;:&lt;令牌&gt;@gamehub-10g3r3iy.maozi.io/git/&lt;作品ID&gt;.git HEAD:main</pre>' +
       '</div>';
@@ -3029,6 +3063,60 @@
         toast(err.message, 'err');
       }
     });
+
+    /* 修改 / 设置密码 */
+    const pwSendBtn = $('pwSend');
+    if (pwSendBtn) {
+      pwSendBtn.addEventListener('click', async () => {
+        const errBox = $('pwErr');
+        errBox.textContent = '';
+        pwSendBtn.disabled = true;
+        try {
+          const d = await api('/api/email/code', { method: 'POST', body: { purpose: 'password' } });
+          toast(d.message, 'ok');
+          if (d.dev && d.code && $('pwCode')) $('pwCode').value = d.code;
+        } catch (err) {
+          errBox.textContent = err.message;
+          toast(err.message, 'err');
+        } finally {
+          setTimeout(() => { pwSendBtn.disabled = false; }, 4000);
+        }
+      });
+    }
+
+    const pwGoBtn = $('pwGo');
+    if (pwGoBtn) {
+      pwGoBtn.addEventListener('click', async () => {
+        const errBox = $('pwErr');
+        errBox.textContent = '';
+        const np = $('pwNew').value || '';
+        const np2 = $('pwNew2').value || '';
+        if (np.length < 6 || np.length > 64) { errBox.textContent = '新密码长度需在 6-64 位之间'; return; }
+        if (np !== np2) { errBox.textContent = '两次输入的新密码不一致'; return; }
+        const body = { newPassword: np };
+        if (data.hasPassword) {
+          body.oldPassword = $('pwOld').value || '';
+          if (!body.oldPassword) { errBox.textContent = '请输入原密码'; return; }
+        } else {
+          body.code = ($('pwCode').value || '').replace(/\D/g, '');
+          if (body.code.length !== 6) { errBox.textContent = '填邮箱收到的 6 位验证码'; return; }
+        }
+        pwGoBtn.disabled = true;
+        pwGoBtn.textContent = '保存中…';
+        try {
+          await api('/api/account/password', { method: 'POST', body });
+          toast('密码已更新', 'ok');
+          if (state.user) state.user.hasPassword = true;
+          data.hasPassword = true;
+          await renderPrivacy(box);
+        } catch (err) {
+          errBox.textContent = err.message;
+          toast(err.message, 'err');
+          pwGoBtn.disabled = false;
+          pwGoBtn.textContent = '保存新密码';
+        }
+      });
+    }
   }
 
   function legacyCopy(t) {

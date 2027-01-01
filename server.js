@@ -1713,21 +1713,6 @@ function regRequireCode() {
   return false;
 }
 
-/* 邮箱验证码登录时自动建号：拿邮箱前缀当账号名，重名自动加序号 */
-function autoUsername(email) {
-  const dom = String(email || '').split('@')[1] || 'mail';
-  let base = String(email || '').split('@')[0].toLowerCase().replace(/[^a-z0-9_\u4e00-\u9fa5]/g, '');
-  if (base.length < 3) base = (base + dom.replace(/[^a-z0-9]/g, '')).slice(0, 16) || 'player';
-  base = base.slice(0, 16) || 'player';
-  let name = base;
-  let i = 1;
-  while (db.users.some((u) => u.username.toLowerCase() === name.toLowerCase())) {
-    name = base.slice(0, 14) + i;
-    i += 1;
-  }
-  return name;
-}
-
 function findRegCode(v) {
   const n = normRegCode(v);
   if (!n) return null;
@@ -1781,7 +1766,9 @@ async function handleApi(req, res, pathname) {
     const er = EMAIL_CODES.get(email);
     if (!er || er.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
     if (er.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '邮箱验证码错太多次，重新获取' }); }
-    if (er.purpose !== 'register' && er.purpose !== 'bind') return sendJSON(res, 400, { ok: false, message: '这个验证码不能用来注册，重新获取' });
+    /* login 码也允许：仅用于“邮箱登录时发现未注册”的补注册流程；
+       上面已确认该邮箱没有被注册（已注册会先返回 409），不会覆盖老账号。 */
+    if (!['register', 'bind', 'login'].includes(er.purpose)) return sendJSON(res, 400, { ok: false, message: '这个验证码不能用来注册，重新获取' });
     if (er.code !== emailCode) { er.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
     /* 手机号可选：不填就不绑手机；填了才校验格式与占用，验证码填了才验，不填记为未验证 */
     let phoneVerified = false;
@@ -2227,6 +2214,12 @@ async function handleApi(req, res, pathname) {
       if (!regUser.email) return sendJSON(res, 400, { ok: false, message: '这个账号还没绑邮箱：授权码要用邮箱验证码验证，得先绑邮箱' });
       email = normEmail(regUser.email);
     }
+    /* 已登录账号给自己“设置/修改密码”发码：邮箱强制取账号绑定邮箱，不信任前端传值。 */
+    if (purpose === 'password') {
+      if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+      if (!viewer.email) return sendJSON(res, 400, { ok: false, message: '当前账号还没绑定邮箱，无法用邮箱验证码设置密码' });
+      email = normEmail(viewer.email);
+    }
     if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
     if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
     const owner = emailLookup(email);
@@ -2276,22 +2269,15 @@ async function handleApi(req, res, pathname) {
     if (!rec || rec.exp < now()) return sendJSON(res, 400, { ok: false, message: '验证码过期了，重新获取' });
     if (rec.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '错太多次了，重新获取验证码' }); }
     if (!rec.verified && rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '验证码不对' }); }
-    let user = emailLookup(email);
-    let created = false;
-    /* 免授权码：验证码正确且邮箱尚未注册时，直接自动建号并登录。 */
+    const user = emailLookup(email);
     if (!user) {
-      const { salt, hash } = hashPassword(crypto.randomBytes(18).toString('hex'));
-      user = normalizeUser({
-        id: uid(), username: autoUsername(email), salt, hash,
-        role: db.users.length === 0 ? 'admin' : 'user',
-        createdAt: nowISO(), email
-      });
-      ensureCodes(user);
-      db.users.push(user);
-      created = true;
+      /* 不拿邮箱前缀（139/163 常是手机号）自动建号：保留这张已通过的验证码，
+         让前端转入注册步骤，由用户自己设置用户名和密码，避免把手机号前缀当用户名暴露。 */
+      rec.verified = true;
+      return sendJSON(res, 200, { ok: true, needRegister: true, email });
     }
     EMAIL_CODES.delete(email);
-    return finishLoginFor(user, req, res, created ? { created: true, username: user.username } : null);
+    return finishLoginFor(user, req, res);
   }
 
   /* 补服务授权码（登录时被卡住后用补码票提交） */
@@ -2355,6 +2341,44 @@ async function handleApi(req, res, pathname) {
     }
     saveDB();
     return sendJSON(res, 200, { ok: true, email });
+  }
+
+  /* 修改 / 设置密码（登录态）。
+     已有密码：验证原密码；纯邮箱验证码 / 第三方建号而无密码：用绑定邮箱的验证码确认所有权。 */
+  if (pathname === '/api/account/password' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+    if (!hit('pwdchange:' + viewer.id, 8, 600e3)) return sendJSON(res, 429, { ok: false, message: '尝试太频繁，过一会儿再试' });
+    const body = await readBody(req);
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 6 || newPassword.length > 64) {
+      return sendJSON(res, 400, { ok: false, message: '新密码长度需在 6-64 位之间' });
+    }
+    if (viewer.hasPassword !== false) {
+      const oldPassword = String(body.oldPassword || '');
+      if (!verifyPassword(oldPassword, viewer)) {
+        return sendJSON(res, 400, { ok: false, message: '原密码不正确' });
+      }
+    } else {
+      const email = normEmail(viewer.email);
+      const code = String(body.code || '').replace(/\D/g, '');
+      if (!email) return sendJSON(res, 400, { ok: false, message: '当前账号没有绑定邮箱，请先在账号安全里绑定邮箱' });
+      const rec = EMAIL_CODES.get(email);
+      if (!rec || rec.exp < now()) return sendJSON(res, 400, { ok: false, message: '邮箱验证码过期了，重新获取' });
+      if (rec.userId && rec.userId !== viewer.id) return sendJSON(res, 400, { ok: false, message: '验证码不属于当前账号' });
+      if (!['password', 'bind', 'login'].includes(rec.purpose)) {
+        return sendJSON(res, 400, { ok: false, message: '请先获取用于设置密码的邮箱验证码' });
+      }
+      if (rec.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '错太多次，重新获取' }); }
+      if (rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
+      EMAIL_CODES.delete(email);
+    }
+    const p = hashPassword(newPassword);
+    viewer.salt = p.salt;
+    viewer.hash = p.hash;
+    viewer.hasPassword = true;
+    saveDB();
+    return sendJSON(res, 200, { ok: true, hasPassword: true });
   }
 
   /* ---- 手机号验证码 ---- */
