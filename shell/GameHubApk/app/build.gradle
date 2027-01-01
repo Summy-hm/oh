@@ -13,9 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 15：v2.12.7 连续崩溃自动进“不启动 Node”诊断壳，可手动启动二分；native 线程摘要
-        versionCode 15
-        versionName "2.12.7"
+        // versionCode 16：v2.13.0 在线壳模式（WebView 直连线上站，绕开 nodejs-mobile 原生崩溃）；
+        // 内置 assets 与热更清单同步到 2.13.0，切回本地 Node 模式时仍可离线运行。
+        versionCode 16
+        versionName "2.13.0"
 
         ndk {
             // 三合一通用包：现代 64 位 ARM、老 32 位 ARM、x86_64 模拟器/平板

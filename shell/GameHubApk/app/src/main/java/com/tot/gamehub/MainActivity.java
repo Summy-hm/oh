@@ -36,7 +36,13 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.12.7";
+    private static final String BUILTIN_VERSION = "2.13.0";
+
+    // 在线壳模式：不启动内置 Node，直接用 WebView 加载线上站点，
+    // 绕开部分机型（华为 Android12 / nodejs-mobile）在 node::Start 原生初始化期的崩溃。
+    // 要恢复“本机离线 Node 服务”安装包，把 ONLINE_MODE 改为 false 再重新构建。
+    private static final boolean ONLINE_MODE = true;
+    private static final String ONLINE_URL = "https://gamehub-10g3r3iy.maozi.io/";
 
     private File appDir;
     private File dataDir;
@@ -79,6 +85,21 @@ public class MainActivity extends Activity {
                 + " crashCount=" + crashes
                 + " DATA_DIR=" + dataDir.getAbsolutePath());
         buildUi();
+
+        if (ONLINE_MODE) {
+            // 在线壳：不启动 Node、不探测端口，直接加载线上 GameHub。
+            blog("online mode: skip local node, load " + ONLINE_URL);
+            try {
+                loadingText.setText("正在连接 GameHub 在线版…");
+            } catch (Throwable ignored) {}
+            createAndAttachWebView();
+            if (web != null) {
+                try { web.setBackgroundColor(0xFF0F1220); } catch (Throwable ignored) {}
+                web.setVisibility(View.VISIBLE);
+                web.loadUrl(ONLINE_URL);
+            }
+            return;
+        }
 
         if (safeMode) {
             // 诊断/安全模式：默认不启动 Node、不探测端口、不创建 WebView，
@@ -520,6 +541,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 blog("webview onPageFinished url=" + url);
+                pageLoaded = true;
                 super.onPageFinished(view, url);
             }
 
