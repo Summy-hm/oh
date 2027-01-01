@@ -1,0 +1,38 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.7
+androidVersionCode: 15
+androidTargetSdk: 27 (compileSdk 33, minSdk 24)
+hardwareAccelerated: false (软件渲染)
+exeShellVersion: 2.11.9 (首启热更到最新业务版)
+hotUpdateChannelVersion: 2.12.7
+hotUpdateSha256: a19c6b0bc9d712917a55ecbd5ab65d420c0386b571240a62d6b802c86c937862
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.7.apk
+    bytes: 65902710
+    sha256: 6c1aadcbb0f534484344ef14d9ff66cacd64242dd96fae54449c9f2fbf45ecc3
+    versionCode: 15
+    targetSdk: 27
+    abis: arm64-v8a, armeabi-v7a, x86_64
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+signing: 与 code7~14 同一 debug 证书，可覆盖安装。
+
+code15 二分诊断:
+  code14 真机诊断：端口从未就绪，boot.log/crash.log 缺失，说明 server.js 未执行，
+  Node 在 node::Start 原生初始化阶段 abort；native-last 落在
+  Surface::lock/Gralloc4/QtiMapper 图形缓冲锁，stdio 为 mutex lock failed(EBUSY)。
+  崩溃线程名此前被长度截断。本版：
+  1. 连续异常退出 >=2 次自动进入“诊断壳”：不启动 Node、不探测端口、不建 WebView，
+     仅静态原生页 + 复制诊断；提供“手动启动本地服务”“正常模式重启”。
+  2. CrashReporter 增加 crash-count；端口就绪清零。
+  3. native handler 额外覆盖写 native-summary.log（signal/pid/tid/thread 一行），
+     诊断新增 native-thread 段；native-last 改保留顶部帧。
+  4. 去掉不确定进度条动画，减少持续重绘干扰。
+  5. loadLibrary 前后、node::Start 前后均写 bootstrap。

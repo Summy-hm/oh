@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.12.6";
+    private static final String BUILTIN_VERSION = "2.12.7";
 
     private File appDir;
     private File dataDir;
@@ -47,10 +47,12 @@ public class MainActivity extends Activity {
     private TextView loadingText;
     private LinearLayout recoveryRow;
     private LinearLayout readyRow;
+    private LinearLayout safeActionRow;
     private FrameLayout loadingLayer;
     private FrameLayout contentHolder;
     private boolean pageLoaded = false;
     private boolean recoveryShown = false;
+    private boolean pipelineStarted = false;
 
     private ValueCallback<Uri[]> filePathCallback;
 
@@ -63,38 +65,74 @@ public class MainActivity extends Activity {
         dataDir.mkdirs();
 
         final boolean abnormalExit = CrashReporter.wasAbnormalExit(this);
-        final boolean safeMode = CrashReporter.consumeSafeMode(this);
+        final boolean manualSafe = CrashReporter.consumeSafeMode(this);
+        // 连续异常退出 >=2 次：自动进入“不启动 Node”的诊断壳，避免无限秒退、来不及操作。
+        final int crashes = abnormalExit ? CrashReporter.bumpCrashCount(this) : 0;
+        final boolean autoSafe = !manualSafe && crashes >= 2;
+        final boolean safeMode = manualSafe || autoSafe;
         CrashReporter.markRunning(this);
 
         setupEnvironment();
         setupNodeLogging();
-        blog("onCreate safeMode=" + safeMode + " abnormalExit=" + abnormalExit
+        blog("onCreate safeMode=" + safeMode + " manualSafe=" + manualSafe
+                + " autoSafe=" + autoSafe + " abnormalExit=" + abnormalExit
+                + " crashCount=" + crashes
                 + " DATA_DIR=" + dataDir.getAbsolutePath());
         buildUi();
 
         if (safeMode) {
-            // 安全模式：清掉 WebView 缓存（不动 localStorage，尽量保留登录态），
-            // 并在热更选择时强制使用内置完整代码，排除半更新/损坏目录。
+            // 诊断/安全模式：默认不启动 Node、不探测端口、不创建 WebView，
+            // 只保留可复制诊断的原生静态界面，用于二分“Node 原生启动”与“UI/图形”崩溃。
             try {
                 if (web != null) web.clearCache(true);
             } catch (Throwable ignored) {}
-            loadingText.setText("安全模式启动中…\n已跳过远程热更并清理网页缓存，使用内置修复版。");
-        } else if (abnormalExit) {
-            loadingText.setText("检测到上次异常退出。\n若首页加载后再次闪退，请点下方“安全模式重启”，"
-                    + "或“复制诊断信息”发给开发者。\n\n正在正常启动…");
+            loadingText.setText((autoSafe ? "检测到连续异常退出，已自动进入诊断模式。\n\n"
+                                           : "安全/诊断模式。\n\n")
+                    + "当前【未启动本地服务】，界面是纯原生静态页。\n"
+                    + "· 若本页能稳定停留，说明问题出在 Node/网页启动链路；\n"
+                    + "· 可点“手动启动本地服务”复现，或“复制诊断信息”反馈。");
             if (recoveryRow != null) recoveryRow.setVisibility(View.VISIBLE);
+            if (safeActionRow != null) safeActionRow.setVisibility(View.VISIBLE);
+        } else {
+            if (abnormalExit) {
+                loadingText.setText("检测到上次异常退出。\n若再次闪退，重开后会自动进入诊断模式，"
+                        + "也可点下方“安全模式重启”。\n\n正在正常启动…");
+                if (recoveryRow != null) recoveryRow.setVisibility(View.VISIBLE);
+            }
+            startPipelines(false);
         }
+    }
 
-        // 后台：热更新选版/释放代码 -> 启动 Node（node::Start 阻塞在该线程）。
-        // V8/node 引导调用栈较深，显式给 8MiB 栈，避免部分机型默认线程栈偏小
-        // 造成栈越界踩踏互斥锁（表现为 FORTIFY destroyed mutex 后 SIGABRT）。
+    /** 启动 Node 引导线程 + 端口探测线程；整个进程只允许一次（Node 一个进程只能 Start 一次）。 */
+    private synchronized void startPipelines(final boolean forceBuiltin) {
+        if (pipelineStarted) {
+            blog("startPipelines ignored: already started");
+            return;
+        }
+        pipelineStarted = true;
+        // V8/node 引导调用栈较深，显式给 8MiB 栈。
         Thread nodeThread = new Thread(null,
-                () -> bootstrapAndStartNode(safeMode),
+                () -> bootstrapAndStartNode(forceBuiltin),
                 "node-bootstrap", 8L * 1024 * 1024);
         nodeThread.start();
-
-        // 独立线程探测端口，通了再让 WebView 加载
         new Thread(this::waitForPortAndLoad, "port-waiter").start();
+    }
+
+    /** 诊断模式下手动触发 Node，用于确认是否“一启动 Node 就崩”。 */
+    private void manualStartNode() {
+        blog("manualStartNode from safe shell");
+        if (safeActionRow != null) safeActionRow.setVisibility(View.GONE);
+        if (loadingText != null) loadingText.setText("正在手动启动本地服务…");
+        startPipelines(true);
+    }
+
+    /** 清掉连续崩溃计数并以普通模式重启。 */
+    private void normalRestart() {
+        try {
+            CrashReporter.clearCrashCount(this);
+            CrashReporter.markStopped(this);
+        } catch (Throwable ignored) {}
+        CrashReporter.restartApp(this);
     }
 
     /** 把 Node 的 stdout/stderr 重定向到 data/node-stdio.log；
@@ -128,7 +166,7 @@ public class MainActivity extends Activity {
             if (fs == null) { blog("dataDir list: null"); return; }
             StringBuilder sb = new StringBuilder("dataDir files:");
             String[] want = {"boot.log", "crash.log", "node-stdio.log", "bootstrap.log",
-                    "hotupdate.log", "native-crash.log", "native-last.log"};
+                    "hotupdate.log", "native-crash.log", "native-last.log", "native-summary.log"};
             for (String name : want) {
                 File f = new File(dataDir, name);
                 sb.append(' ').append(name).append('=');
@@ -185,7 +223,10 @@ public class MainActivity extends Activity {
             listDataDir();
 
             try {
+                // 首次引用 NodeBridge 会触发 System.loadLibrary("node"/"ghbridge")。
+                blog("before loadLibrary/installNativeCrashLogger");
                 NodeBridge.installNativeCrashLogger(dataDir.getAbsolutePath());
+                blog("native libs loaded, crash logger installed");
             } catch (Throwable t) {
                 blog("installNativeCrashLogger failed: " + t);
             }
@@ -220,6 +261,9 @@ public class MainActivity extends Activity {
         }
 
         final boolean ready = up;
+        if (ready) {
+            try { CrashReporter.clearCrashCount(MainActivity.this); } catch (Throwable ignored) {}
+        }
         blog(ready ? "port 3000 ready; show open chooser (webview NOT auto-created)"
                    : "port wait timeout");
         runOnUiThread(() -> {
@@ -358,10 +402,13 @@ public class MainActivity extends Activity {
         int boxPad = dp(28);
         box.setPadding(boxPad, boxPad, boxPad, boxPad);
 
-        ProgressBar spinner = new ProgressBar(this);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        spLp.bottomMargin = dp(18);
-        box.addView(spinner, spLp);
+        // 诊断版不使用不确定进度条动画：持续重绘会干扰图形崩溃二分，仅保留静态文本。
+        TextView brand = new TextView(this);
+        brand.setText("GameHub");
+        brand.setTextColor(0xFFE6E9FF);
+        brand.setTextSize(22f);
+        brand.setPadding(0, 0, 0, dp(14));
+        box.addView(brand);
 
         loadingText = new TextView(this);
         loadingText.setText("正在启动 GameHub 本地服务…\n首次启动可能需要十几秒");
@@ -416,6 +463,26 @@ public class MainActivity extends Activity {
         externalBtn.setOnClickListener(v -> openInSystemBrowser());
         readyRow.setVisibility(View.GONE);
         box.addView(readyRow);
+
+        // 诊断模式操作行（默认隐藏）：手动启动 Node / 清计数正常重启。
+        safeActionRow = new LinearLayout(this);
+        safeActionRow.setOrientation(LinearLayout.HORIZONTAL);
+        safeActionRow.setGravity(Gravity.CENTER);
+        Button manualNodeBtn = new Button(this);
+        manualNodeBtn.setText("手动启动本地服务");
+        manualNodeBtn.setTextSize(12f);
+        manualNodeBtn.setOnClickListener(v -> manualStartNode());
+        Button normalRestartBtn = new Button(this);
+        normalRestartBtn.setText("正常模式重启");
+        normalRestartBtn.setTextSize(12f);
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.setMargins(dp(8), 0, dp(8), 0);
+        safeActionRow.addView(manualNodeBtn, sLp);
+        safeActionRow.addView(normalRestartBtn, sLp);
+        normalRestartBtn.setOnClickListener(v -> normalRestart());
+        safeActionRow.setVisibility(View.GONE);
+        box.addView(safeActionRow);
 
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

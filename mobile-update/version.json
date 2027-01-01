@@ -1,7 +1,7 @@
 {
-  "version": "2.12.6",
+  "version": "2.12.7",
   "package": "gamehub-package.json",
-  "sha256": "682ba7c757a34afe528ca49be3dab48f41f731788a8d0d02b21bf992013efad6",
-  "notes": "服务就绪后改为手动选择内置网页或系统浏览器，避免 WebView 初始化瞬间闪退；增强崩溃定位。",
-  "publishedAt": "2027-01-01T02:05:50Z"
+  "sha256": "a19c6b0bc9d712917a55ecbd5ab65d420c0386b571240a62d6b802c86c937862",
+  "notes": "连续崩溃自动进入不启动服务的诊断模式，可手动启动二分；记录崩溃线程。",
+  "publishedAt": "2027-01-01T03:03:37Z"
 }

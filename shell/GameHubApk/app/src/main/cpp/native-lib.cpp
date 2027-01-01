@@ -20,15 +20,17 @@
 // g_crash_path 追加累积；g_last_path 每次覆盖，只保留最近一次崩溃。
 static char g_crash_path[512] = {0};
 static char g_last_path[512] = {0};
+static char g_summary_path[512] = {0};
 
 struct GhTraceState {
     int fd;
     int count;
+    int maxFrames;
 };
 
 static _Unwind_Reason_Code gh_unwind_cb(struct _Unwind_Context *ctx, void *arg) {
     auto *st = static_cast<GhTraceState *>(arg);
-    if (st == nullptr || st->count >= 48) return _URC_END_OF_STACK;
+    if (st == nullptr || st->count >= st->maxFrames) return _URC_END_OF_STACK;
 
     uintptr_t pc = _Unwind_GetIP(ctx);
     if (pc != 0) {
@@ -59,12 +61,12 @@ static _Unwind_Reason_Code gh_unwind_cb(struct _Unwind_Context *ctx, void *arg) 
     return _URC_NO_REASON;
 }
 
-static void gh_dump_trace(int fd) {
-    GhTraceState st{fd, 0};
+static void gh_dump_trace(int fd, int maxFrames) {
+    GhTraceState st{fd, 0, maxFrames};
     _Unwind_Backtrace(gh_unwind_cb, &st);
 }
 
-static void gh_write_report(int fd, int sig) {
+static void gh_write_banner(int fd, int sig) {
     if (fd < 0) return;
     char hdr[320];
     char tname[64] = {0};
@@ -73,10 +75,17 @@ static void gh_write_report(int fd, int sig) {
     long tid = static_cast<long>(syscall(SYS_gettid));
     long epoch = static_cast<long>(time(nullptr));
     int n = std::snprintf(hdr, sizeof(hdr),
-            "\n===== native fatal signal %d t=%ld pid=%ld tid=%ld thread=%s =====\n",
+            "signal=%d t=%ld pid=%ld tid=%ld thread=%s\n",
             sig, epoch, pid, tid, tname[0] ? tname : "?");
     if (n > 0) write(fd, hdr, static_cast<size_t>(n) < sizeof(hdr) ? n : sizeof(hdr) - 1);
-    gh_dump_trace(fd);
+}
+
+static void gh_write_report(int fd, int sig, int maxFrames) {
+    if (fd < 0) return;
+    const char start[] = "\n===== native fatal =====\n";
+    write(fd, start, sizeof(start) - 1);
+    gh_write_banner(fd, sig);
+    gh_dump_trace(fd, maxFrames);
     const char end[] = "===== end backtrace =====\n";
     write(fd, end, sizeof(end) - 1);
 }
@@ -85,12 +94,17 @@ static void gh_crash_handler(int sig, siginfo_t * /*info*/, void * /*ctx*/) {
     // 追加历史日志。
     if (g_crash_path[0] != '\0') {
         int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
-        if (fd >= 0) { gh_write_report(fd, sig); close(fd); }
+        if (fd >= 0) { gh_write_report(fd, sig, 48); close(fd); }
     }
-    // 覆盖写“最近一次”，诊断优先展示，避免被历史去重帧淹没。
+    // 覆盖写“最近一次”，诊断优先展示顶部帧。
     if (g_last_path[0] != '\0') {
         int lfd = open(g_last_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (lfd >= 0) { gh_write_report(lfd, sig); close(lfd); }
+        if (lfd >= 0) { gh_write_report(lfd, sig, 20); close(lfd); }
+    }
+    // 仅一行线程摘要，绝不被长栈截断。
+    if (g_summary_path[0] != '\0') {
+        int sfd = open(g_summary_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (sfd >= 0) { gh_write_banner(sfd, sig); close(sfd); }
     }
     // 恢复默认处置并重新发信号，保留系统 tombstone / 崩溃弹窗行为。
     struct sigaction sa;
@@ -109,6 +123,7 @@ Java_com_tot_gamehub_NodeBridge_installNativeCrashLogger(
     if (p != nullptr) {
         std::snprintf(g_crash_path, sizeof(g_crash_path), "%s/native-crash.log", p);
         std::snprintf(g_last_path, sizeof(g_last_path), "%s/native-last.log", p);
+        std::snprintf(g_summary_path, sizeof(g_summary_path), "%s/native-summary.log", p);
         env->ReleaseStringUTFChars(dir, p);
     }
     struct sigaction sa;

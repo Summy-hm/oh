@@ -28,6 +28,7 @@ final class CrashReporter {
     private static final String JAVA_LOG = "crash-java.log";
     private static final String RUN_FLAG = "running.flag";
     private static final String SAFE_FLAG = "safe-mode.flag";
+    private static final String CRASH_COUNT = "crash-count";
 
     // 单段与总文本的字符预算（按 char 计，中文也只算 1）。
     private static final int LINE_MAX = 220;
@@ -114,6 +115,30 @@ final class CrashReporter {
         writeText(new File(c.getFilesDir(), SAFE_FLAG), now());
     }
 
+    /** 连续异常退出计数：每次残留 running.flag（非正常 onDestroy）时 +1。 */
+    static int bumpCrashCount(Context c) {
+        try {
+            File f = new File(c.getFilesDir(), CRASH_COUNT);
+            int n = 0;
+            if (f.exists()) {
+                byte[] b = new byte[32];
+                try (FileInputStream fis = new FileInputStream(f)) {
+                    int r = fis.read(b);
+                    if (r > 0) n = Integer.parseInt(new String(b, 0, r, "UTF-8").trim());
+                }
+            }
+            n++;
+            writeText(f, String.valueOf(n));
+            return n;
+        } catch (Throwable e) {
+            return 1;
+        }
+    }
+
+    static void clearCrashCount(Context c) {
+        writeText(new File(c.getFilesDir(), CRASH_COUNT), "0");
+    }
+
     /** 重新拉起启动 Activity 并结束当前进程（Node 一个进程只能启动一次）。 */
     static void restartApp(Context c) {
         try {
@@ -198,15 +223,31 @@ final class CrashReporter {
         return capTail(sb, maxChars);
     }
 
-    /** 最近一次 native 崩溃：保留原始顺序与线程头，不做跨会话去重。 */
+    /** 最近一次 native 崩溃：保留线程头与最顶部的 abort/锁帧（崩溃入口）。 */
     private static String compactLastNative(File f) {
         String raw = readTail(f, 12000);
         if (raw == null) return "(无)\n";
-        List<String> lines = lastLines(raw, 40);
+        String[] arr = raw.split("\n", -1);
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (String l0 : arr) {
+            String l = l0.trim();
+            if (l.isEmpty()) continue;
+            sb.append(clipLine(l)).append('\n');
+            if (++n >= 16) break;
+        }
+        if (sb.length() == 0) return "(无)\n";
+        return cap(sb, 1500);
+    }
+
+    /** 崩溃线程摘要（native handler 单独写的一行），极短、优先展示。 */
+    private static String compactSummary(File f) {
+        String raw = readTail(f, 1024);
+        if (raw == null) return "(无)\n";
+        List<String> lines = lastLines(raw, 3);
         StringBuilder sb = new StringBuilder();
         for (String l : lines) sb.append(clipLine(l)).append('\n');
-        if (sb.length() == 0) return "(无)\n";
-        return capTail(sb, 1700);
+        return sb.length() == 0 ? "(无)\n" : cap(sb, 500);
     }
 
     /** server crash/boot：最后若干行。 */
@@ -360,10 +401,11 @@ final class CrashReporter {
         if (dataDir != null) {
             sb.append("\n-- server crash --\n").append(compactServerLog(new File(dataDir, "crash.log")));
             sb.append("\n-- server boot --\n").append(compactServerLog(new File(dataDir, "boot.log")));
-            sb.append("\n-- hotupdate(末12行) --\n").append(compactTimeline(new File(dataDir, "hotupdate.log"), 12, 900));
-            sb.append("\n-- bootstrap(末26行) --\n").append(compactTimeline(new File(dataDir, "bootstrap.log"), 26, 2000));
+            sb.append("\n-- hotupdate(末10行) --\n").append(compactTimeline(new File(dataDir, "hotupdate.log"), 10, 700));
+            sb.append("\n-- bootstrap(末24行) --\n").append(compactTimeline(new File(dataDir, "bootstrap.log"), 24, 1900));
+            sb.append("\n-- native-thread --\n").append(compactSummary(new File(dataDir, "native-summary.log")));
+            sb.append("\n-- native-last(顶部帧) --\n").append(compactLastNative(new File(dataDir, "native-last.log")));
             sb.append("\n-- node-stdio(关键行) --\n").append(compactStdio(new File(dataDir, "node-stdio.log")));
-            sb.append("\n-- native-last(本次) --\n").append(compactLastNative(new File(dataDir, "native-last.log")));
             sb.append("\n-- native-crash(历史去重) --\n").append(compactNative(new File(dataDir, "native-crash.log")));
         }
 
