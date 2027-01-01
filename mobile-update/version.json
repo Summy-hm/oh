@@ -1,7 +1,7 @@
 {
-  "version": "2.12.5",
+  "version": "2.12.6",
   "package": "gamehub-package.json",
-  "sha256": "132d8e04ce0109f4f0800b62f93fb24787b4272692f291969a20de899186d063",
-  "notes": "关闭硬件加速改用软件渲染，绕开部分华为机型 HWUI 渲染线程崩溃。",
-  "publishedAt": "2027-01-01T01:49:18Z"
+  "sha256": "682ba7c757a34afe528ca49be3dab48f41f731788a8d0d02b21bf992013efad6",
+  "notes": "服务就绪后改为手动选择内置网页或系统浏览器，避免 WebView 初始化瞬间闪退；增强崩溃定位。",
+  "publishedAt": "2027-01-01T02:05:50Z"
 }

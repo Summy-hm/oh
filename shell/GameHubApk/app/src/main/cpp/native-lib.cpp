@@ -8,12 +8,18 @@
 #include <unwind.h>
 #include <dlfcn.h>
 #include <cstdint>
+#include <ctime>
+#include <sys/syscall.h>
+#include <sys/prctl.h>
+#include <sys/types.h>
 #include "node.h"
 
 // native 致命信号（如 bionic FORTIFY 的 SIGABRT）时，把回溯直接落盘，
 // 不依赖 logcat / adb，用户可通过“复制诊断信息”回传。
 // 不使用 <execinfo.h> 的 backtrace（那是 API 33+），改用 _Unwind + dladdr。
+// g_crash_path 追加累积；g_last_path 每次覆盖，只保留最近一次崩溃。
 static char g_crash_path[512] = {0};
+static char g_last_path[512] = {0};
 
 struct GhTraceState {
     int fd;
@@ -58,18 +64,33 @@ static void gh_dump_trace(int fd) {
     _Unwind_Backtrace(gh_unwind_cb, &st);
 }
 
+static void gh_write_report(int fd, int sig) {
+    if (fd < 0) return;
+    char hdr[320];
+    char tname[64] = {0};
+    prctl(PR_GET_NAME, tname);
+    long pid = static_cast<long>(getpid());
+    long tid = static_cast<long>(syscall(SYS_gettid));
+    long epoch = static_cast<long>(time(nullptr));
+    int n = std::snprintf(hdr, sizeof(hdr),
+            "\n===== native fatal signal %d t=%ld pid=%ld tid=%ld thread=%s =====\n",
+            sig, epoch, pid, tid, tname[0] ? tname : "?");
+    if (n > 0) write(fd, hdr, static_cast<size_t>(n) < sizeof(hdr) ? n : sizeof(hdr) - 1);
+    gh_dump_trace(fd);
+    const char end[] = "===== end backtrace =====\n";
+    write(fd, end, sizeof(end) - 1);
+}
+
 static void gh_crash_handler(int sig, siginfo_t * /*info*/, void * /*ctx*/) {
-    int fd = -1;
+    // 追加历史日志。
     if (g_crash_path[0] != '\0') {
-        fd = open(g_crash_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        int fd = open(g_crash_path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd >= 0) { gh_write_report(fd, sig); close(fd); }
     }
-    if (fd >= 0) {
-        const char banner[] = "\n===== native fatal signal =====\n";
-        write(fd, banner, sizeof(banner) - 1);
-        gh_dump_trace(fd);
-        const char end[] = "===== end backtrace =====\n";
-        write(fd, end, sizeof(end) - 1);
-        close(fd);
+    // 覆盖写“最近一次”，诊断优先展示，避免被历史去重帧淹没。
+    if (g_last_path[0] != '\0') {
+        int lfd = open(g_last_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (lfd >= 0) { gh_write_report(lfd, sig); close(lfd); }
     }
     // 恢复默认处置并重新发信号，保留系统 tombstone / 崩溃弹窗行为。
     struct sigaction sa;
@@ -87,6 +108,7 @@ Java_com_tot_gamehub_NodeBridge_installNativeCrashLogger(
     const char *p = env->GetStringUTFChars(dir, nullptr);
     if (p != nullptr) {
         std::snprintf(g_crash_path, sizeof(g_crash_path), "%s/native-crash.log", p);
+        std::snprintf(g_last_path, sizeof(g_last_path), "%s/native-last.log", p);
         env->ReleaseStringUTFChars(dir, p);
     }
     struct sigaction sa;

@@ -1,0 +1,39 @@
+GameHub release build info
+============================
+androidShellVersion: 2.12.6
+androidVersionCode: 14
+androidTargetSdk: 27 (compileSdk 33, minSdk 24)
+hardwareAccelerated: false (软件渲染)
+exeShellVersion: 2.11.9 (首启热更到最新业务版)
+hotUpdateChannelVersion: 2.12.6
+hotUpdateSha256: 682ba7c757a34afe528ca49be3dab48f41f731788a8d0d02b21bf992013efad6
+sourceRepository: https://gitee.com/tot130/oh (shell/ 为壳源码)
+
+artifacts:
+  - kind: apk
+    file: Gamehub_v2.12.6.apk
+    bytes: 65900790
+    sha256: dabe742b93de821182e9d4670673e3be3be470d7fe766fd24951d760597e27d3
+    versionCode: 14
+    targetSdk: 27
+    abis: arm64-v8a, armeabi-v7a, x86_64
+  - kind: exe
+    file: Gamehub_v2.11.9.exe
+    bytes: 88210432
+    sha256: c5011a3e047656a33efa6d5a42e2eb58910fb9a44a6a932f0041f1c5daf82b91
+
+signing: 与 code7~13 同一 debug 证书，可覆盖安装。
+
+本版变更（定位“加载完秒退”）:
+  真机现象为加载页结束、端口就绪后立刻退出，对应旧逻辑在 waitForPortAndLoad
+  中自动 new WebView()/loadUrl()。onRenderProcessGone 接不住主进程图形/native
+  abort。code14：
+  1. 端口就绪后不再自动创建 WebView，停在原生选择面板：
+     “进入应用”手动创建内置 WebView（逐步落盘），
+     “用系统浏览器打开”走独立浏览器进程访问 http://127.0.0.1:3000/ 兜底。
+  2. bootstrap 增加 data 目录文件清单、硬件加速状态、WebView 创建/loadUrl/
+     onPageFinished/onReceivedError、Node 返回码等阶段日志，时间线按尾部保留。
+  3. native 信号处理器记录 signal/epoch/pid/tid/线程名，除追加 native-crash.log
+     外覆盖写 native-last.log；诊断新增“native-last(本次)”段，避免历史去重帧
+     混淆。
+  4. WebView 显式 LAYER_TYPE_SOFTWARE。

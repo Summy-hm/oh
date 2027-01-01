@@ -36,7 +36,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "2.12.5";
+    private static final String BUILTIN_VERSION = "2.12.6";
 
     private File appDir;
     private File dataDir;
@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private TextView statusText;
     private TextView loadingText;
     private LinearLayout recoveryRow;
+    private LinearLayout readyRow;
     private FrameLayout loadingLayer;
     private FrameLayout contentHolder;
     private boolean pageLoaded = false;
@@ -120,6 +121,38 @@ public class MainActivity extends Activity {
         } catch (Throwable ignored) {}
     }
 
+    /** 列出 data 目录关键文件及大小，判断 JS 日志到底有没有写出来。 */
+    private void listDataDir() {
+        try {
+            File[] fs = dataDir.listFiles();
+            if (fs == null) { blog("dataDir list: null"); return; }
+            StringBuilder sb = new StringBuilder("dataDir files:");
+            String[] want = {"boot.log", "crash.log", "node-stdio.log", "bootstrap.log",
+                    "hotupdate.log", "native-crash.log", "native-last.log"};
+            for (String name : want) {
+                File f = new File(dataDir, name);
+                sb.append(' ').append(name).append('=');
+                if (!f.exists()) sb.append("missing");
+                else sb.append(f.length()).append('B');
+            }
+            blog(sb.toString());
+        } catch (Throwable t) {
+            blog("listDataDir failed: " + t);
+        }
+    }
+
+    /** 记录当前加载层（已 attach）是否处于硬件加速窗口。 */
+    private void logHwState(String stage) {
+        try {
+            boolean hv = loadingLayer != null && loadingLayer.isHardwareAccelerated();
+            blog("hwState[" + stage + "] loadingLayer.isHardwareAccelerated=" + hv
+                    + " sdk=" + android.os.Build.VERSION.SDK_INT
+                    + " target=" + getApplicationInfo().targetSdkVersion);
+        } catch (Throwable t) {
+            blog("hwState failed: " + t);
+        }
+    }
+
     /** 把数据/端口等通过环境变量传给 server.js。 */
     private void setupEnvironment() {
         try {
@@ -149,6 +182,7 @@ public class MainActivity extends Activity {
                     + " length=" + serverJs.length()
                     + " canRead=" + serverJs.canRead()
                     + " DATA_DIR=" + System.getenv("DATA_DIR"));
+            listDataDir();
 
             try {
                 NodeBridge.installNativeCrashLogger(dataDir.getAbsolutePath());
@@ -186,22 +220,66 @@ public class MainActivity extends Activity {
         }
 
         final boolean ready = up;
-        blog(ready ? "port 3000 ready, loading webview" : "port wait timeout");
+        blog(ready ? "port 3000 ready; show open chooser (webview NOT auto-created)"
+                   : "port wait timeout");
         runOnUiThread(() -> {
             if (recoveryShown) return; // 启动线程已报告致命错误
             if (ready) {
-                if (web == null) createAndAttachWebView();
-                pageLoaded = true;
-                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
-                if (web != null) {
-                    web.setVisibility(View.VISIBLE);
-                    updateAddressBar(true);
-                    web.loadUrl("http://127.0.0.1:" + PORT + "/");
+                // 不再自动创建 WebView：真机在“端口就绪→new WebView/loadUrl”瞬间 native 秒退。
+                // 先停在原生选择面板，提供系统浏览器独立进程入口作为可用兜底。
+                logHwState("port-ready");
+                if (loadingText != null) {
+                    loadingText.setText("本地服务已就绪。\n\n"
+                            + "· 点“进入应用”使用内置网页（若再次秒退，请改用系统浏览器）；\n"
+                            + "· 或点“用系统浏览器打开”，地址 127.0.0.1:" + PORT + "。");
                 }
+                if (readyRow != null) readyRow.setVisibility(View.VISIBLE);
             } else {
                 showRecovery("服务启动超时。\n可尝试“安全模式重启”，或“复制诊断信息”反馈。");
             }
         });
+    }
+
+    /** 手动进入内置 WebView；每一步落盘，定位是否崩在创建/加载。 */
+    private void enterBuiltin() {
+        try {
+            blog("enterBuiltin clicked");
+            logHwState("before-create-webview");
+            if (web == null) {
+                blog("before new WebView()");
+                createAndAttachWebView();
+                blog("after createAndAttachWebView web=" + (web != null));
+            }
+            pageLoaded = true;
+            if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+            if (readyRow != null) readyRow.setVisibility(View.GONE);
+            if (web != null) {
+                web.setVisibility(View.VISIBLE);
+                updateAddressBar(true);
+                blog("before loadUrl");
+                web.loadUrl("http://127.0.0.1:" + PORT + "/");
+                blog("after loadUrl returned");
+            }
+        } catch (Throwable t) {
+            blog("enterBuiltin throw: " + android.util.Log.getStackTraceString(t));
+            showRecovery("内置网页启动异常：" + t
+                    + "\n\n请改用“系统浏览器打开”，并复制诊断信息反馈。");
+        }
+    }
+
+    /** 用外部浏览器访问本机服务；独立进程，内置 WebView 崩溃不影响它。 */
+    private void openInSystemBrowser() {
+        try {
+            blog("openInSystemBrowser");
+            Intent i = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("http://127.0.0.1:" + PORT + "/"));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            Toast.makeText(this, "已尝试用系统浏览器打开本地服务", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            blog("openInSystemBrowser failed: " + t);
+            Toast.makeText(this, "未找到可用浏览器：" + t, Toast.LENGTH_LONG).show();
+        }
     }
 
     /** 重新显示加载层并给出恢复操作（Node 退出/启动失败/渲染进程崩溃）。 */
@@ -319,6 +397,26 @@ public class MainActivity extends Activity {
         recoveryRow.setVisibility(View.GONE);
         box.addView(recoveryRow);
 
+        // 服务就绪后的“打开方式”行（默认隐藏）：内置 WebView / 系统浏览器。
+        readyRow = new LinearLayout(this);
+        readyRow.setOrientation(LinearLayout.HORIZONTAL);
+        readyRow.setGravity(Gravity.CENTER);
+        Button enterBtn = new Button(this);
+        enterBtn.setText("进入应用");
+        enterBtn.setTextSize(12f);
+        enterBtn.setOnClickListener(v -> enterBuiltin());
+        Button externalBtn = new Button(this);
+        externalBtn.setText("用系统浏览器打开");
+        externalBtn.setTextSize(12f);
+        LinearLayout.LayoutParams eLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        eLp.setMargins(dp(8), 0, dp(8), 0);
+        readyRow.addView(enterBtn, eLp);
+        readyRow.addView(externalBtn, eLp);
+        externalBtn.setOnClickListener(v -> openInSystemBrowser());
+        readyRow.setVisibility(View.GONE);
+        box.addView(readyRow);
+
         FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         boxLp.gravity = Gravity.CENTER;
@@ -341,6 +439,8 @@ public class MainActivity extends Activity {
         if (contentHolder == null || web != null) return;
         web = new WebView(this);
         web.setVisibility(View.GONE);
+        // 宿主窗口已关闭硬件加速；显式软件层，避免部分 ROM 仍给 WebView 挂硬件层。
+        try { web.setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -350,6 +450,20 @@ public class MainActivity extends Activity {
         s.setAllowContentAccess(true);
         WebView.setWebContentsDebuggingEnabled(true);
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                blog("webview onPageFinished url=" + url);
+                super.onPageFinished(view, url);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, int errorCode,
+                                        String description, String failingUrl) {
+                blog("webview onReceivedError code=" + errorCode
+                        + " desc=" + description + " url=" + failingUrl);
+                super.onReceivedError(view, errorCode, description, failingUrl);
+            }
+
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 // Android 8+：网页渲染进程崩溃/被系统回收时，默认会直接让整个 App 闪退。

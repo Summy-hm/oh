@@ -31,7 +31,7 @@ final class CrashReporter {
 
     // 单段与总文本的字符预算（按 char 计，中文也只算 1）。
     private static final int LINE_MAX = 220;
-    private static final int SECTION_MAX = 1500;
+    private static final int SECTION_MAX = 1100;
     private static final int TOTAL_MAX = 8000;
 
     private CrashReporter() {}
@@ -175,20 +175,43 @@ final class CrashReporter {
         return sb.toString();
     }
 
+    /** 时间线类日志超长时保留“最新”的尾部，而不是开头。 */
+    private static String capTail(StringBuilder sb, int maxChars) {
+        if (sb.length() > maxChars) {
+            int start = sb.length() - maxChars;
+            // 尽量从整行边界开始，避免截出半行。
+            int nl = sb.indexOf("\n", start);
+            if (nl >= 0 && nl < start + 200) start = nl + 1;
+            return "…(更早内容已截断)…\n" + sb.substring(start);
+        }
+        return sb.toString();
+    }
+
     /** 时间线类日志（Java/hotupdate/bootstrap）：只留最后 N 行。 */
     private static String compactTimeline(File f, int maxLines, int maxChars) {
-        String raw = readTail(f, 24000);
+        String raw = readTail(f, 32000);
         if (raw == null) return "(无)\n";
         List<String> lines = lastLines(raw, maxLines);
         StringBuilder sb = new StringBuilder();
         for (String l : lines) sb.append(clipLine(l)).append('\n');
         if (sb.length() == 0) return "(无)\n";
-        return cap(sb, maxChars);
+        return capTail(sb, maxChars);
+    }
+
+    /** 最近一次 native 崩溃：保留原始顺序与线程头，不做跨会话去重。 */
+    private static String compactLastNative(File f) {
+        String raw = readTail(f, 12000);
+        if (raw == null) return "(无)\n";
+        List<String> lines = lastLines(raw, 40);
+        StringBuilder sb = new StringBuilder();
+        for (String l : lines) sb.append(clipLine(l)).append('\n');
+        if (sb.length() == 0) return "(无)\n";
+        return capTail(sb, 1700);
     }
 
     /** server crash/boot：最后若干行。 */
     private static String compactServerLog(File f) {
-        return compactTimeline(f, 14, 1200);
+        return compactTimeline(f, 8, 600);
     }
 
     private static boolean isWebViewNoise(String l) {
@@ -332,15 +355,16 @@ final class CrashReporter {
         String cur = readCurrentVersion(c);
         if (cur != null && !cur.isEmpty()) sb.append("热更 current: ").append(cur).append("\n");
 
-        sb.append("\n-- Java(末10行) --\n").append(compactTimeline(javaLog(c), 10, 1100));
+        sb.append("\n-- Java(末8行) --\n").append(compactTimeline(javaLog(c), 8, 800));
 
         if (dataDir != null) {
             sb.append("\n-- server crash --\n").append(compactServerLog(new File(dataDir, "crash.log")));
             sb.append("\n-- server boot --\n").append(compactServerLog(new File(dataDir, "boot.log")));
-            sb.append("\n-- hotupdate(末14行) --\n").append(compactTimeline(new File(dataDir, "hotupdate.log"), 14, 1300));
-            sb.append("\n-- bootstrap(末16行) --\n").append(compactTimeline(new File(dataDir, "bootstrap.log"), 16, 1500));
+            sb.append("\n-- hotupdate(末12行) --\n").append(compactTimeline(new File(dataDir, "hotupdate.log"), 12, 900));
+            sb.append("\n-- bootstrap(末26行) --\n").append(compactTimeline(new File(dataDir, "bootstrap.log"), 26, 2000));
             sb.append("\n-- node-stdio(关键行) --\n").append(compactStdio(new File(dataDir, "node-stdio.log")));
-            sb.append("\n-- native-crash(去重帧) --\n").append(compactNative(new File(dataDir, "native-crash.log")));
+            sb.append("\n-- native-last(本次) --\n").append(compactLastNative(new File(dataDir, "native-last.log")));
+            sb.append("\n-- native-crash(历史去重) --\n").append(compactNative(new File(dataDir, "native-crash.log")));
         }
 
         sb.append("===========================\n");
