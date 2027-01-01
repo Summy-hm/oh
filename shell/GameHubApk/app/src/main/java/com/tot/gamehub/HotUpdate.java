@@ -69,6 +69,8 @@ public final class HotUpdate {
             return builtin;
         }
 
+        if (logger != null) logger.log("正在读取本地代码…");
+
         // 先保证有一个可启动目录：优先 current，否则释放内置。
         File codeDir = readCurrent(appsRoot, currentFile);
         if (codeDir == null) {
@@ -84,6 +86,7 @@ public final class HotUpdate {
 
         // 尝试远程热更；成功更新会直接返回新版本目录。
         try {
+            if (logger != null) logger.log("正在检查新版本…");
             String manifestUrl = manifestUrl(dataDir);
             byte[] manifestBytes = httpGet(manifestUrl, 5000, 8000);
             JSONObject manifest = new JSONObject(new String(manifestBytes, "UTF-8"));
@@ -91,13 +94,15 @@ public final class HotUpdate {
             String currentVer = codeDir.getName();
 
             if (!remoteVer.isEmpty() && compareVersion(remoteVer, currentVer) > 0) {
-                if (logger != null) logger.log("发现新版本 " + remoteVer + "，正在更新…");
+                if (logger != null) logger.log("发现新版本 v" + remoteVer + "，正在加载更新包…");
                 logUpdate(dataDir, "updating " + currentVer + " -> " + remoteVer);
 
                 String pkgName = manifest.optString("package", "gamehub-package.json");
                 String pkgUrl = resolveUrl(manifestUrl, pkgName);
+                if (logger != null) logger.log("新版本 v" + remoteVer + " 正在下载读取…");
                 byte[] pkgBytes = httpGet(pkgUrl, 8000, 25000);
 
+                if (logger != null) logger.log("新版本已下载，正在校验完整性…");
                 String expectSha = manifest.optString("sha256", "").trim();
                 if (!expectSha.isEmpty()) {
                     String actualSha = sha256Hex(pkgBytes);
@@ -106,9 +111,11 @@ public final class HotUpdate {
                     }
                 }
 
+                if (logger != null) logger.log("校验通过，正在读取新版本文件…");
                 JSONObject pkgJson = new JSONObject(new String(pkgBytes, "UTF-8"));
                 JSONObject files = pkgJson.getJSONObject("files");
 
+                if (logger != null) logger.log("正在释放并读取新版本内容…");
                 File tmp = new File(appsRoot, safeName(remoteVer) + ".tmp");
                 File next = new File(appsRoot, safeName(remoteVer));
                 Util.deleteRecursively(tmp);
@@ -135,13 +142,14 @@ public final class HotUpdate {
                     throw new Exception("更新包不完整（缺少 server.js 或页面文件）");
                 }
 
+                if (logger != null) logger.log("新版本文件读取完成，正在切换加载目录…");
                 Util.deleteRecursively(next);
                 if (!tmp.renameTo(next)) {
                     throw new Exception("无法切换到新版本目录");
                 }
                 writeCurrent(currentFile, next.getName());
                 logUpdate(dataDir, "updated to " + remoteVer);
-                if (logger != null) logger.log("已更新到 " + remoteVer + "，正在启动…");
+                if (logger != null) logger.log("新版本 v" + remoteVer + " 已就绪，正在加载启动…");
                 return next;
             }
         } catch (Throwable t) {

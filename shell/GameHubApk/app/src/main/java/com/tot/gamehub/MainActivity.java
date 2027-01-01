@@ -322,11 +322,15 @@ public class MainActivity extends Activity {
                 createAndAttachWebView();
                 blog("after createAndAttachWebView web=" + (web != null));
             }
-            pageLoaded = true;
-            if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
+            // 加载层保留到 WebView onPageFinished，避免白屏或页面尚未读取时提前消失。
+            pageLoaded = false;
             if (readyRow != null) readyRow.setVisibility(View.GONE);
+            if (loadingLayer != null) {
+                loadingLayer.setVisibility(View.VISIBLE);
+                if (loadingText != null) loadingText.setText("正在读取 GameHub 页面…");
+            }
             if (web != null) {
-                web.setVisibility(View.VISIBLE);
+                web.setVisibility(View.INVISIBLE);
                 updateAddressBar(true);
                 blog("before loadUrl");
                 web.loadUrl("http://127.0.0.1:" + PORT + "/");
@@ -554,6 +558,8 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 blog("webview onPageFinished url=" + url);
                 pageLoaded = true;
+                if (web != null) web.setVisibility(View.VISIBLE);
+                if (loadingLayer != null) loadingLayer.setVisibility(View.GONE);
                 super.onPageFinished(view, url);
             }
 
