@@ -1601,15 +1601,9 @@ function smtpSend(cfg, to, subject, body) {
 
 /* 账号还没设置服务授权码：先卡住，给一张 5 分钟的补码票，填完才发会话 */
 function regCodeGate(user, req, res, extra) {
-  if (user.regCode) return false;
-  db.regTickets = db.regTickets || {};
-  /* 清掉过期的票 */
-  Object.keys(db.regTickets).forEach((k) => { if (db.regTickets[k].exp < Date.now()) delete db.regTickets[k]; });
-  const t = crypto.randomBytes(16).toString('hex');
-  db.regTickets[t] = { userId: user.id, exp: Date.now() + 300e3 };
-  saveDB();
-  sendJSON(res, 200, Object.assign({ ok: true, needRegCode: true, ticket: t, username: user.username, email: user.email ? maskEmail(user.email) : '', hasEmail: !!user.email }, extra || {}));
-  return true;
+  /* 免授权码模式：邮箱验证码直接回显，任何账号登录都不再被“补服务授权码”拦截。
+     保留函数与签名，避免旧调用点报错。 */
+  return false;
 }
 
 /* 登录收尾：启用了验证码就走第二步，否则直接发会话 */
@@ -1715,8 +1709,8 @@ function genRegCode() {
 }
 
 function regRequireCode() {
-  /* 服务授权码只要求填，不再做站长侧配置；真正的门是邮箱验证码 */
-  return true;
+  /* 已取消注册服务授权码：只保留邮箱验证码（未配置外部邮箱时直接回显）。 */
+  return false;
 }
 
 /* 邮箱验证码登录时自动建号：拿邮箱前缀当账号名，重名自动加序号 */
@@ -1779,12 +1773,7 @@ async function handleApi(req, res, pathname) {
     if (db.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
       return sendJSON(res, 409, { ok: false, message: '该账号名已被注册' });
     }
-    /* 服务授权码 = 这个邮箱的 SMTP 授权码：拿它登录邮件服务器才发得出验证码，所以它就是门槛 */
-    const needCode = regRequireCode();
-    const codeText = String(body.regCode || '').trim();
-    if (needCode && !codeText) {
-      return sendJSON(res, 400, { ok: false, message: '填一下注册邮箱后的服务授权码（= 这个邮箱的 SMTP 授权码）' });
-    }
+    /* 免授权码注册：不再要求 SMTP 服务授权码，只校验邮箱验证码。 */
     /* 邮箱：格式 + 白名单 + 未被占用 + 验证码 */
     if (!EMAIL_RE.test(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
     if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱只支持 139.com / 163.com / qq.com / outlook.com' });
@@ -1794,9 +1783,6 @@ async function handleApi(req, res, pathname) {
     if (er.tries >= 5) { EMAIL_CODES.delete(email); return sendJSON(res, 429, { ok: false, message: '邮箱验证码错太多次，重新获取' }); }
     if (er.purpose !== 'register' && er.purpose !== 'bind') return sendJSON(res, 400, { ok: false, message: '这个验证码不能用来注册，重新获取' });
     if (er.code !== emailCode) { er.tries += 1; return sendJSON(res, 400, { ok: false, message: '邮箱验证码不对' }); }
-    if (er.smtpPass && er.smtpPass !== codeText) {
-      return sendJSON(res, 400, { ok: false, message: '服务授权码要和刚才发验证码时用的那个一致（那是这个邮箱的 SMTP 授权码），不一致等于换了一把开不了的钥匙' });
-    }
     /* 手机号可选：不填就不绑手机；填了才校验格式与占用，验证码填了才验，不填记为未验证 */
     let phoneVerified = false;
     if (phone) {
@@ -1821,7 +1807,6 @@ async function handleApi(req, res, pathname) {
     });
     ensureCodes(user);
     db.users.push(user);
-    if (codeText) { user.regCode = codeText; user.regCodeAt = nowISO(); user.regCodeVerifiedAt = nowISO(); user.regCodeSmtp = true; }
     saveDB();
     return sendJSON(res, 200, { ok: true, user: publicUser(user) }, {
       'Set-Cookie': sessionCookie(req, createSessionToken(user.id), SESSION_TTL / 1000)
@@ -2221,63 +2206,8 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, ready: !!(db.settings.oauth[provider].clientId && db.settings.oauth[provider].clientSecret) });
   }
 
-  /* ---- 管理员：邮箱服务（SMTP）配置 ---- */
-  if (pathname === '/api/admin/smtp' && method === 'GET') {
-    const viewer = getSessionUser(req);
-    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
-    const st = (db.settings && db.settings.smtp) || {};
-    const cfg = smtpConfig();
-    return sendJSON(res, 200, {
-      ok: true, host: cfg.host, port: cfg.port, user: cfg.user, from: cfg.from, secure: cfg.secure,
-      hasPass: !!cfg.pass, ready: cfg.ready,
-      source: st.host ? 'db' : (process.env.SMTP_HOST ? 'env' : ''),
-      updatedAt: st.updatedAt || ''
-    });
-  }
-
-  if (pathname === '/api/admin/smtp' && method === 'POST') {
-    const viewer = getSessionUser(req);
-    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
-    const body = await readBody(req);
-    db.settings = db.settings || {};
-    if (body.clear) {
-      delete db.settings.smtp;
-      saveDB();
-      const c0 = smtpConfig();
-      return sendJSON(res, 200, { ok: true, cleared: true, ready: c0.ready });
-    }
-    const prev = db.settings.smtp || {};
-    const host = String(body.host || '').trim() || prev.host || '';
-    const port = Number(body.port || prev.port || 465) || 465;
-    const user = String(body.user || '').trim() || prev.user || '';
-    const pass = String(body.pass || '') || prev.pass || '';
-    const from = String(body.from || '').trim() || prev.from || user;
-    if (port !== 465 && port !== 587 && port !== 25 && port !== 994) {
-      return sendJSON(res, 400, { ok: false, message: '端口一般填 465（SSL）或 587（STARTTLS）' });
-    }
-    db.settings.smtp = { host, port, user, pass, from, secure: port !== 587, updatedAt: nowISO() };
-    saveDB();
-    const cfg = smtpConfig();
-    return sendJSON(res, 200, {
-      ok: true, ready: cfg.ready, host: cfg.host, port: cfg.port, user: cfg.user,
-      from: cfg.from, hasPass: !!cfg.pass, secure: cfg.secure
-    });
-  }
-
-  if (pathname === '/api/admin/smtp/test' && method === 'POST') {
-    const viewer = getSessionUser(req);
-    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
-    if (!hit('smtptest:' + viewer.id, 10, 600e3)) return sendJSON(res, 429, { ok: false, message: '试太多次了，歇一会' });
-    const cfg = smtpConfig();
-    if (!cfg.ready) return sendJSON(res, 400, { ok: false, message: '主机和发信账号还没填，先保存配置' });
-    const body = await readBody(req);
-    const to = normEmail(body.to) || normEmail(viewer.email);
-    if (!EMAIL_RE.test(to)) return sendJSON(res, 400, { ok: false, message: '收件邮箱格式不对，填一个再发' });
-    const r = await smtpSend(cfg, to, 'GameHub 邮件测试',
-      '这是一封测试邮件。收到它说明 GameHub 的邮箱服务已经配好，注册 / 登录 / 换绑的验证码会真发到邮箱里。');
-    if (!r.ok) return sendJSON(res, 502, { ok: false, message: '发送失败：' + smtpFriendly(r.error) });
-    return sendJSON(res, 200, { ok: true, message: '测试邮件已发到 ' + maskEmail(to) + '，去收件箱看看' });
-  }
+  /* 管理员统一 SMTP 配置已移除：本版本不连接外部邮件服务，验证码直接回显，
+     也不再需要 SMTP_HOST/SMTP_USER/SMTP_PASS 等环境变量。 */
 
   /* ---- 邮箱验证码 ---- */
   if (pathname === '/api/email/code' && method === 'POST') {
@@ -2301,16 +2231,7 @@ async function handleApi(req, res, pathname) {
     if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: EMAIL_HINT });
     const owner = emailLookup(email);
     if (purpose === 'register' && owner) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录' });
-    /* 服务授权码 = 这个邮箱的 SMTP 授权码，它就是发信的钥匙：没有它连发信服务器都不会去连。
-       注册一律要；邮箱验证码登录只在“这个邮箱还没注册”时要（已注册的号用账号里存的码发信）。
-       例外：bind 用当前账号的码，没有就退回站长配置；regcode 是补码步骤本身。 */
-    const regCodeIn = String(body.regCode || '').trim();
-    if ((purpose === 'register' || (purpose === 'login' && !owner)) && !regCodeIn) {
-      return sendJSON(res, 400, {
-        ok: false, needRegCode: true,
-        message: '先填服务授权码（= 这个邮箱的 SMTP 授权码）：没有它一个验证码都发不出去，服务器也不会去连发信服务'
-      });
-    }
+    /* 免授权码模式：注册 / 登录 / 绑定都不再要求 SMTP 服务授权码。 */
     /* login 目的不再要求邮箱已注册：第一次用邮箱验证码登录会自动建号 */
     if (purpose === 'bind') {
       if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
@@ -2323,55 +2244,26 @@ async function handleApi(req, res, pathname) {
         message: '刚发过一封，还没到一分钟，先看看收件箱（也可能在垃圾邮件里）；邮箱服务商限制一分钟只能发一封'
       });
     }
-    /* 邮箱验证码登录：这个邮箱还没注册过的话，发码时就告诉前端“接下来要填服务授权码”，
-       前端提前把授权码输入框亮出来，登录时没有授权码不放行。 */
-    const needRegCode = purpose === 'login' && !owner;
-    const extra = needRegCode ? { needRegCode: true, unregistered: true } : {};
-    /* 拿谁的 SMTP 授权码发这封信 */
-    let asPass = '';
-    let ownerForSend = null;
-    if (purpose === 'regcode') asPass = String(body.regCode || '').trim();
-    else if (purpose === 'register') asPass = regCodeIn;
-    else if (purpose === 'login') {
-      ownerForSend = owner || null;
-      asPass = ownerForSend ? String(ownerForSend.regCode || '').trim() : regCodeIn;
-      if (ownerForSend && !asPass) {
-        return sendJSON(res, 400, { ok: false, needRegCode: true, message: '这个账号还没有服务授权码（= 邮箱 SMTP 授权码），先设置一个才能用邮箱收码登录' });
-      }
-    } else if (purpose === 'bind') {
-      // 优先用绑定弹窗本次填写的 SMTP 授权码（regCodeIn）；账号已存的仅作兜底。
-      asPass = regCodeIn || String((viewer && viewer.regCode) || '').trim();
-    }
-    if (purpose === 'regcode' && !asPass) {
-      return sendJSON(res, 400, { ok: false, message: '先填服务授权码（= 这个邮箱的 SMTP 授权码），用它登录邮件服务器发信，登不上就不发' });
-    }
-    if (purpose === 'bind' && !asPass && !smtpConfig().ready) {
-      return sendJSON(res, 400, { ok: false, message: '先填服务授权码（= 这个邮箱的 SMTP 授权码）；或让站长在「账号与安全 → 邮箱服务」配置统一发信邮箱' });
-    }
+    /* 不连接外部 SMTP、不要求授权码：生成验证码并直接在响应中回显，
+       由前端展示给当前操作者（适合自建 / 本地 / 内网与无邮箱服务部署）。 */
     const code = String(crypto.randomInt(100000, 1000000));
-    EMAIL_CODES.set(email, { code, exp: now() + 300e3, purpose: purpose === 'bind' ? 'bind' : purpose, tries: 0, userId: viewer ? viewer.id : (regUser ? regUser.id : ''), sentAt: now(), smtpPass: asPass || '', smtpOk: true });
-    const r = await sendEmailCode(email, code, purpose, asPass || '');
-    if (r.sent) {
-      return sendJSON(res, 200, Object.assign({ ok: true, sent: true, dev: false, message: '验证码已发到 ' + maskEmail(email) + '，5 分钟内有效' + (needRegCode ? '；这个邮箱还没注册，登录前要设置服务授权码' : '') }, extra));
-    }
-    if (!r.dev) {
-      EMAIL_CODES.delete(email);
-      if (smtpAuthFailed(r.error)) {
-        return sendJSON(res, 401, {
-          ok: false,
-          authFailed: true,
-          message: '服务授权码无效：拿它登录 ' + smtpHostForEmail(email) + ' 被拒（' + String(r.error).split('\n')[0].slice(0, 60) + '）。要填这个邮箱的 SMTP 授权码，不是邮箱登录密码；没开启 SMTP 服务的邮箱也发不了'
-        });
-      }
-      return sendJSON(res, 502, {
-        ok: false,
-        message: '验证码邮件没发出去：' + smtpFriendly(r.error) + '。稍后再试，或让站长在「账号与安全 → 邮箱服务」里检查配置'
-      });
-    }
-    return sendJSON(res, 200, Object.assign({
-      ok: true, sent: false, dev: true, code,
-      message: '暂未配置邮箱服务，验证码直接给你：' + code + '（5 分钟内有效）' + (needRegCode ? '；这个邮箱还没注册，登录前要设置服务授权码' : '')
-    }, extra));
+    EMAIL_CODES.set(email, {
+      code,
+      exp: now() + 300e3,
+      purpose: purpose === 'bind' ? 'bind' : purpose,
+      tries: 0,
+      userId: viewer ? viewer.id : (regUser ? regUser.id : ''),
+      sentAt: now(),
+      smtpPass: '',
+      smtpOk: true
+    });
+    return sendJSON(res, 200, {
+      ok: true,
+      sent: false,
+      dev: true,
+      code,
+      message: '验证码是 ' + code + '（5 分钟内有效）'
+    });
   }
 
   /* 邮箱 + 验证码登录（免密码） */
@@ -2386,17 +2278,7 @@ async function handleApi(req, res, pathname) {
     if (!rec.verified && rec.code !== code) { rec.tries += 1; return sendJSON(res, 400, { ok: false, message: '验证码不对' }); }
     let user = emailLookup(email);
     let created = false;
-    const regCodeText = String(body.regCode || '').trim();
-    if (!user && regCodeText && rec.smtpPass && rec.smtpPass !== regCodeText) {
-      return sendJSON(res, 400, { ok: false, message: '服务授权码要和刚才发验证码时用的那个一致（那是这个邮箱的 SMTP 授权码）' });
-    }
-    if (!user && !regCodeText) {
-      rec.verified = true;               /* 码已经验过，5 分钟内带授权码再来一次即可，不用重发 */
-      return sendJSON(res, 200, {
-        ok: true, needRegCode: true, unregistered: true, email: maskEmail(email),
-        message: '这个邮箱还没有账号：先设置「注册邮箱后的服务授权码」，填完自动建号并登录'
-      });
-    }
+    /* 免授权码：验证码正确且邮箱尚未注册时，直接自动建号并登录。 */
     if (!user) {
       const { salt, hash } = hashPassword(crypto.randomBytes(18).toString('hex'));
       user = normalizeUser({
@@ -2405,12 +2287,10 @@ async function handleApi(req, res, pathname) {
         createdAt: nowISO(), email
       });
       ensureCodes(user);
-      if (regCodeText) { user.regCode = regCodeText; user.regCodeAt = nowISO(); user.regCodeVerifiedAt = nowISO(); user.regCodeSmtp = true; }
       db.users.push(user);
       created = true;
     }
     EMAIL_CODES.delete(email);
-    if (regCodeGate(user, req, res, created ? { created: true } : null)) return;
     return finishLoginFor(user, req, res, created ? { created: true, username: user.username } : null);
   }
 
@@ -5021,9 +4901,10 @@ loadDB();
       let u;
       try { u = new URL(s); } catch (e) { return null; }
       // 只归一化指向本机 / 局域网 / 本站帽子云域名的旧地址，外部游戏网址原样保留
+      // 不再读取 PUBLIC_HOST 等公网域名环境变量：仅归一本机/局域网/帽子云旧地址，
+      // 域名随当前反向代理或帽子云入口自适应；新上传链接本身就是根相对路径。
       const knownHost = LOCAL_HOST_RE.test(u.hostname)
-        || /(^|\.)maozi\.io$/i.test(u.hostname)
-        || (process.env.PUBLIC_HOST && u.hostname === String(process.env.PUBLIC_HOST).toLowerCase());
+        || /(^|\.)maozi\.(io|yun|com|cn)$/i.test(u.hostname);
       if (!knownHost) return null;
       pathname = u.pathname;
     }
@@ -5088,13 +4969,16 @@ function gameplayPath(p) {
 
 function pagePublicView(p) {
   const localUrl = gameplayPath(p);
-  const remoteUrl = (p.remote && p.remote.published && p.remote.url) ? p.remote.url : '';
+  // 极简直链：只按页面 ID 映射本机 data/pages 目录，域名由当前访问入口决定，
+  // 不依赖任何公网域名/发布地址环境变量。
+  const directUrl = '/pages/' + p.id + '/';
   return {
     id: p.id, title: p.title, ownerName: p.ownerName,
     source: p.source || { type: 'files' },
     fileCount: p.fileCount || 0, bytes: p.bytes || 0,
     createdAt: p.createdAt, updatedAt: p.updatedAt,
-    localUrl, remote: p.remote || { published: false }, remoteUrl
+    localUrl, directUrl, url: directUrl,
+    remote: { published: false }, remoteUrl: ''
   };
 }
 
@@ -5297,87 +5181,14 @@ async function pagesPostJSON(url, headers, payload, timeoutMs = 120000) {
   }
 }
 
-/* 处理 /api/pages* 与 /api/remote-deploy；返回 true 表示已响应 */
+/* 处理 /api/pages*；返回 true 表示已响应。
+   公网访问不需要远程推送或部署令牌：文件就在本机 data/pages，
+   由 /pages/<id>/... 与 /gameplay/... 按 URL 路径直接读盘返回。 */
 async function handlePagesApi(req, res, pathname) {
-  /* ---- 公网接收端：本机一键发布到帽子云时调用，令牌鉴权而非登录态 ---- */
-  if (pathname === '/api/remote-deploy' && req.method === 'POST') {
-    const expected = process.env.PAGES_DEPLOY_TOKEN ||
-      (db.settings && db.settings.pagesDeploy && db.settings.pagesDeploy.token) || '';
-    const token = req.headers['x-pages-token'] || '';
-    if (!expected || token !== expected) {
-      return sendJSON(res, 401, { ok: false, message: '部署令牌无效或服务端未配置 PAGES_DEPLOY_TOKEN' }), true;
-    }
-    let body;
-    try { body = await readBody(req, PAGE_MAX_BYTES * 1.6); }
-    catch (e) { return sendJSON(res, 400, { ok: false, message: e.message }), true; }
-
-    const namespace = String(body.namespace || '').trim();
-    const pageId = String(body.pageId || '').trim();
-    const title = String(body.title || '').slice(0, 60) || 'Page';
-    if (!/^[\w\u4e00-\u9fa5-]{1,40}$/u.test(namespace) || !/^[a-f0-9]{8,32}$/i.test(pageId)) {
-      return sendJSON(res, 400, { ok: false, message: 'namespace/pageId 不合法' }), true;
-    }
-    const files = new Map();
-    const rawFiles = body.files || {};
-    for (const [rel, b64] of Object.entries(rawFiles)) {
-      if (typeof b64 !== 'string') continue;
-      files.set(rel, Buffer.from(b64, 'base64'));
-    }
-    let stat;
-    try { stat = writePageFiles(pageId, files); }
-    catch (e) { return sendJSON(res, 400, { ok: false, message: e.message }), true; }
-
-    if (!Array.isArray(db.pages)) db.pages = [];
-    let page = db.pages.find((p) => p.id === pageId);
-    const now = nowISO();
-    if (!page) {
-      page = {
-        id: pageId, ownerId: 'remote:' + namespace, ownerName: namespace,
-        title, source: { type: 'remote' }, remoteManaged: true,
-        fileCount: stat.fileCount, bytes: stat.bytes,
-        createdAt: now, updatedAt: now, remote: { published: true }
-      };
-      db.pages.push(page);
-    } else {
-      page.title = title;
-      page.fileCount = stat.fileCount;
-      page.bytes = stat.bytes;
-      page.updatedAt = now;
-    }
-    saveDB();
-    return sendJSON(res, 200, { ok: true, url: gameplayPath(page) }), true;
-  }
-
   if (!pathname.startsWith('/api/pages')) return false;
 
   const user = getSessionUser(req);
   if (!user) { sendJSON(res, 401, { ok: false, message: '请先登录' }); return true; }
-
-  /* 发布目标配置（管理员） */
-  if (pathname === '/api/pages/config' && req.method === 'GET') {
-    const cfg = (db.settings && db.settings.pagesDeploy) || {};
-    return sendJSON(res, 200, {
-      ok: true,
-      config: {
-        baseUrl: cfg.baseUrl || process.env.PAGES_PUBLISH_URL || '',
-        hasToken: !!(cfg.token || process.env.PAGES_DEPLOY_TOKEN),
-        canEdit: user.role === 'admin'
-      }
-    }), true;
-  }
-
-  if (pathname === '/api/pages/config' && req.method === 'PUT') {
-    if (user.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '仅管理员可配置公网发布目标' }), true;
-    const body = await readBody(req, 64 * 1024);
-    db.settings = db.settings || {};
-    const old = db.settings.pagesDeploy || {};
-    db.settings.pagesDeploy = {
-      baseUrl: String(body.baseUrl || old.baseUrl || '').replace(/\/+$/, '').trim(),
-      token: body.token ? String(body.token) : (old.token || '')
-    };
-    saveDB();
-    return sendJSON(res, 200, { ok: true, config: { baseUrl: db.settings.pagesDeploy.baseUrl, hasToken: !!db.settings.pagesDeploy.token, canEdit: true } }), true;
-  }
 
   /* 列表 */
   if (pathname === '/api/pages' && req.method === 'GET') {
@@ -5442,7 +5253,7 @@ async function handlePagesApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
   }
 
-  const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32})(?:\/(publish))?$/i);
+  const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32})$/i);
   if (m) {
     const page = (db.pages || []).find((p) => p.id === m[1]);
     if (!page) return sendJSON(res, 404, { ok: false, message: '页面不存在' }), true;
@@ -5450,44 +5261,8 @@ async function handlePagesApi(req, res, pathname) {
       return sendJSON(res, 403, { ok: false, message: '无权操作该页面' }), true;
     }
 
-    /* 发布到公网（帽子云） */
-    if (m[2] === 'publish' && req.method === 'POST') {
-      const cfg = (db.settings && db.settings.pagesDeploy) || {};
-      const base = String(cfg.baseUrl || process.env.PAGES_PUBLISH_URL || '').replace(/\/+$/, '');
-      const token = cfg.token || process.env.PAGES_DEPLOY_TOKEN || '';
-      if (!base || !token) {
-        return sendJSON(res, 400, {
-          ok: false, code: 'NEED_PUBLISH_CONFIG',
-          message: '还没配置公网发布地址和部署令牌（管理员在下方“公网发布设置”填写）'
-        }), true;
-      }
-      const root = pageDir(page.id);
-      if (!fs.existsSync(root)) return sendJSON(res, 404, { ok: false, message: '本地页面文件已丢失，无法发布' }), true;
-      const files = walkPageFiles(root);
-      let r;
-      try {
-        r = await pagesPostJSON(base + '/api/remote-deploy', { 'x-pages-token': token }, {
-          namespace: page.ownerName, pageId: page.id, title: page.title, files
-        });
-      } catch (e) {
-        return sendJSON(res, 502, { ok: false, message: '连接公网发布端失败：' + e.message }), true;
-      }
-      if (r.status !== 200 || !r.data.ok) {
-        return sendJSON(res, 502, { ok: false, message: '公网发布失败：' + (r.data && r.data.message || r.status) }), true;
-      }
-      page.remote = {
-        published: true,
-        baseUrl: base,
-        url: base + r.data.url,
-        publishedAt: nowISO()
-      };
-      page.updatedAt = nowISO();
-      saveDB();
-      return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
-    }
-
     /* 删除 */
-    if (!m[2] && req.method === 'DELETE') {
+    if (req.method === 'DELETE') {
       fs.rmSync(pageDir(page.id), { recursive: true, force: true });
       db.pages = (db.pages || []).filter((p) => p.id !== page.id);
       saveDB();
@@ -5496,6 +5271,57 @@ async function handlePagesApi(req, res, pathname) {
   }
 
   return false;
+}
+
+/* Pages 极简直链：/pages/<pageId>/<资源路径> -> data/pages/<pageId>/...
+   不依赖用户名 / 标题 / 数据库记录，也不需要任何公网域名环境变量；
+   浏览器用当前访问域名打开，帽子云或反向代理把请求转到本服务即可。 */
+function servePageDirect(req, res, pathname) {
+  const m = pathname.match(/^\/pages\/([a-f0-9]{8,32})(?:\/(.*))?$/i);
+  if (!m) return false;
+  const pageId = m[1];
+  const root = pageDir(pageId);
+  if (!fs.existsSync(root)) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('404 Page Not Found');
+    return true;
+  }
+  let rest = '';
+  try { rest = m[2] ? decodeURIComponent(m[2]) : ''; } catch (e) { rest = m[2] || ''; }
+
+  const tryServe = (rel) => {
+    const safe = safePageRelPath(rel);
+    if (!safe) return false;
+    const target = path.join(root, safe);
+    if (target !== root && !target.startsWith(root + path.sep)) return false;
+    try {
+      const st = fs.statSync(target);
+      if (st.isFile()) { serveFile(res, target); return true; }
+      if (st.isDirectory()) {
+        const idx = path.join(target, 'index.html');
+        if (fs.existsSync(idx)) { serveFile(res, idx); return true; }
+      }
+    } catch (e) {}
+    return false;
+  };
+
+  if (rest) {
+    if (tryServe(rest)) return true;
+    // 无扩展名路径按 SPA 回退 index.html
+    if (!path.extname(rest.split('/').pop() || '')) {
+      const idx = path.join(root, 'index.html');
+      if (fs.existsSync(idx)) { serveFile(res, idx); return true; }
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('404 Asset Not Found');
+    return true;
+  }
+
+  const idx = path.join(root, 'index.html');
+  if (fs.existsSync(idx)) { serveFile(res, idx); return true; }
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('404 Missing index.html');
+  return true;
 }
 
 /* /gameplay/<用户名>/<pageId>/<标题>/<资源...> 与 ?playusername=&playid= */
@@ -5598,7 +5424,7 @@ const requestHandler = (req, res) => {
       }
     };
 
-    if (pathname === '/api/remote-deploy' || pathname.startsWith('/api/pages')) {
+    if (pathname.startsWith('/api/pages')) {
       handlePagesApi(req, res, pathname)
         .then((handled) => {
           if (handled === false) return handleApi(req, res, pathname).catch(apiFallback);
@@ -5664,6 +5490,11 @@ const requestHandler = (req, res) => {
 
   const playDoc = pathname.match(/^\/play\/([A-Za-z0-9_-]+)$/);
   if (playDoc) return serveGameDoc(req, res, playDoc[1]);
+
+  /* Pages 极简直链：/pages/<id>/... 直接读 data/pages/<id> */
+  if (pathname === '/pages' || pathname.startsWith('/pages/')) {
+    if (servePageDirect(req, res, pathname)) return;
+  }
 
   /* Pages 静态部署：/gameplay/<user>/<id>/<title>/... 与 ?playusername=&playid= */
   if (pathname === '/gameplay' || pathname === '/gameplay/' || pathname.startsWith('/gameplay/')) {

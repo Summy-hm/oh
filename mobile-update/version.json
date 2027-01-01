@@ -1,7 +1,7 @@
 {
-  "version": "2.12.7",
+  "version": "2.13.0",
   "package": "gamehub-package.json",
-  "sha256": "a19c6b0bc9d712917a55ecbd5ab65d420c0386b571240a62d6b802c86c937862",
-  "notes": "连续崩溃自动进入不启动服务的诊断模式，可手动启动二分；记录崩溃线程。",
-  "publishedAt": "2027-01-01T03:03:37Z"
+  "sha256": "a3cbfdbb748f202b25793bd803c7b165c87a3791cd626e9400db7a0ab57d30ee",
+  "notes": "免邮箱/SMTP与服务授权码配置，验证码直接显示；Pages 改为 /pages/ID 直链读取 data/pages，移除远程发布与 PAGES_* 环境变量。",
+  "publishedAt": "2027-01-01T03:57:41.850Z"
 }
