@@ -1250,22 +1250,59 @@ const OAUTH = {
   }
 };
 
+const WECHAT_MP_META = {
+  label: '微信公众号',
+  idEnv: 'WECHAT_MP_APP_ID',
+  secretEnv: 'WECHAT_MP_APP_SECRET',
+  authorize: 'https://open.weixin.qq.com/connect/oauth2/authorize',
+  scope: 'snsapi_userinfo'
+};
+
 const OAUTH_STATE = new Map();   // state -> { provider, exp, linkUserId }
 const OAUTH_SETUP = new Map();   // setupTicket -> { provider, profile, exp, tries }
 
-function oauthCfg(provider) {
-  const meta = OAUTH[provider];
+function oauthCfg(provider, channel = 'web') {
+  const meta = provider === 'wechat' && channel === 'mp' ? WECHAT_MP_META : OAUTH[provider];
   if (!meta) return null;
-  const saved = (db.settings && db.settings.oauth && db.settings.oauth[provider]) || {};
-  const clientId = process.env[meta.idEnv] || saved.clientId || '';
-  const clientSecret = process.env[meta.secretEnv] || saved.clientSecret || '';
+  const settingsKey = provider === 'wechat' && channel === 'mp' ? 'wechatMp' : provider;
+  const saved = (db.settings && db.settings.oauth && db.settings.oauth[settingsKey]) || {};
+  let clientId = process.env[meta.idEnv] || saved.clientId || '';
+  let clientSecret = process.env[meta.secretEnv] || saved.clientSecret || '';
+  let fallback = '';
+
+  // 兼容旧版本：只保存过一组微信凭证时，微信内 H5 先尝试使用该组凭证。
+  // 注意：网站应用和公众号的 AppID 通常不同，失败时仍需在管理页补公众号凭证。
+  if (provider === 'wechat' && channel === 'mp' && (!clientId || !clientSecret)) {
+    const web = oauthCfg('wechat', 'web');
+    if (web.ready) {
+      clientId = web.clientId;
+      clientSecret = web.clientSecret;
+      fallback = 'web';
+    }
+  }
+
   return {
     meta,
+    channel: provider === 'wechat' ? channel : '',
+    settingsKey,
     clientId,
     clientSecret,
     ready: !!(clientId && clientSecret),
+    fallback,
     fromEnv: !!(process.env[meta.idEnv] && process.env[meta.secretEnv])
   };
+}
+
+function requestInWechat(req) {
+  return /MicroMessenger/i.test(String((req.headers && req.headers['user-agent']) || ''));
+}
+
+function requestIsMobile(req) {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(String((req.headers && req.headers['user-agent']) || ''));
+}
+
+function isLocalOauthBase(base) {
+  return /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(String(base || ''));
 }
 
 function oauthBase(req) {
@@ -1312,8 +1349,8 @@ function createOauthSetupTicket(provider, profile) {
   return ticket;
 }
 
-async function oauthProfile(provider, code, redirectUri) {
-  const cfg = oauthCfg(provider);
+async function oauthProfile(provider, code, redirectUri, channel = 'web') {
+  const cfg = oauthCfg(provider, channel);
   const form = new URLSearchParams({
     client_id: cfg.clientId,
     client_secret: cfg.clientSecret,
@@ -1359,19 +1396,49 @@ async function oauthProfile(provider, code, redirectUri) {
   return { id: u.id, name: u.name || u.login, avatar: u.avatar_url || '' };
 }
 
-function accountLinks(user) {
+function accountLinks(user, req = null) {
   const list = {};
   ['gitee', 'github', 'wechat'].forEach((p) => {
-    const cfg = oauthCfg(p);
     const bound = user && user.oauth && user.oauth[p];
     const tokenMode = p !== 'wechat';
+    if (p === 'wechat') {
+      const inWechat = req ? requestInWechat(req) : false;
+      const mobile = req ? requestIsMobile(req) : false;
+      const preferredChannel = inWechat ? 'mp' : 'web';
+      const preferred = oauthCfg('wechat', preferredChannel);
+      const web = oauthCfg('wechat', 'web');
+      const mp = oauthCfg('wechat', 'mp');
+      const base = req ? oauthBase(req) : '';
+      list.wechat = {
+        label: '微信',
+        mode: 'redirect',
+        ready: web.ready || mp.ready,
+        webReady: web.ready,
+        mpReady: mp.ready,
+        channel: preferred.channel,
+        channelFallback: preferred.fallback || '',
+        inWechat,
+        isMobile: mobile,
+        callback: base ? base + '/api/oauth/wechat/callback' : '',
+        publicBase: base,
+        local: base ? isLocalOauthBase(base) : false,
+        adminCanConfigure: !!(user && user.role === 'admin'),
+        webClientId: user && user.role === 'admin' ? web.clientId : '',
+        mpClientId: user && user.role === 'admin' ? (mp.fallback === 'web' ? '' : mp.clientId) : '',
+        bound: !!bound,
+        name: bound ? bound.name : '',
+        disabled: !(web.ready || mp.ready)
+      };
+      return;
+    }
+    const cfg = oauthCfg(p);
     list[p] = {
       label: cfg.meta.label,
       mode: tokenMode ? 'token' : 'redirect',
-      ready: tokenMode ? true : cfg.ready,
+      ready: true,
       bound: !!bound,
       name: bound ? bound.name : '',
-      disabled: tokenMode ? false : !cfg.ready
+      disabled: false
     };
   });
   return { phone: (user && user.phone) || '', providers: list };
@@ -2001,23 +2068,28 @@ async function handleApi(req, res, pathname) {
   /* ---- 第三方登录 ---- */
   if (pathname === '/api/oauth/providers' && method === 'GET') {
     const viewer = getSessionUser(req);
-    const links = accountLinks(viewer);
+    const links = accountLinks(viewer, req);
     return sendJSON(res, 200, { ok: true, providers: links.providers, hasPhone: !!(viewer && viewer.phone) });
   }
 
   /* 微信内嵌二维码：站内出码，扫码后直接回调本站 */
   if (pathname === '/api/oauth/wechat/qr' && method === 'GET') {
-    const cfg = oauthCfg('wechat');
+    const cfg = oauthCfg('wechat', 'web');
     if (!cfg.ready) {
       return sendJSON(res, 400, {
         ok: false,
         code: 'not_configured',
-        message: '微信二维码需要开放平台「网站应用」的 AppID / AppSecret，站长还没配'
+        channel: 'web',
+        callback: oauthBase(req) + '/api/oauth/wechat/callback',
+        local: isLocalOauthBase(oauthBase(req)),
+        message: isLocalOauthBase(oauthBase(req))
+          ? '当前是 APK/本机地址，微信不会允许 127.0.0.1 回调；请在公网 HTTPS 站点配置开放平台网站应用，或接入微信开放平台移动应用 SDK。'
+          : '微信扫码需要开放平台「网站应用」的 AppID / AppSecret，管理员还没配置。'
       });
     }
     const viewer = getSessionUser(req);
     const state = crypto.randomBytes(16).toString('hex');
-    OAUTH_STATE.set(state, { provider: 'wechat', qr: true, exp: now() + 600e3, linkUserId: viewer ? viewer.id : '' });
+    OAUTH_STATE.set(state, { provider: 'wechat', channel: 'web', qr: true, exp: now() + 600e3, linkUserId: viewer ? viewer.id : '' });
     const redirectUri = oauthBase(req) + '/api/oauth/wechat/callback';
     const qrUrl = 'https://open.weixin.qq.com/connect/qrconnect?appid=' + encodeURIComponent(cfg.clientId) +
       '&redirect_uri=' + encodeURIComponent(redirectUri) +
@@ -2054,30 +2126,43 @@ async function handleApi(req, res, pathname) {
   const oauthStart = pathname.match(/^\/api\/oauth\/(gitee|github|wechat)\/start$/);
   if (oauthStart && method === 'GET') {
     const provider = oauthStart[1];
-    const cfg = oauthCfg(provider);
+    const requestedChannel = qp.get('mode') === 'mp' || qp.get('mode') === 'web' ? qp.get('mode') : '';
+    const channel = provider === 'wechat'
+      ? (requestedChannel || (requestInWechat(req) ? 'mp' : 'web'))
+      : 'web';
+    const cfg = oauthCfg(provider, channel);
     if (!cfg.ready) {
+      const base = oauthBase(req);
       return sendJSON(res, 400, {
         ok: false,
-        message: `还没有配置 ${cfg.meta.label} 的 Client ID / Secret`,
+        code: 'not_configured',
+        provider,
+        channel,
+        callback: base + '/api/oauth/' + provider + '/callback',
+        publicBase: base,
+        local: provider === 'wechat' ? isLocalOauthBase(base) : false,
+        inWechat: provider === 'wechat' ? requestInWechat(req) : false,
+        message: provider === 'wechat' && isLocalOauthBase(base)
+          ? '当前是 APK/本机地址，微信不允许 127.0.0.1 回调；请使用公网 HTTPS 地址，或接入微信开放平台移动应用 SDK。'
+          : `还没有配置 ${cfg.meta.label} 的 AppID / AppSecret`,
         need: [cfg.meta.idEnv, cfg.meta.secretEnv]
       });
     }
     const viewer = getSessionUser(req);
     const state = crypto.randomBytes(16).toString('hex');
-    OAUTH_STATE.set(state, { provider, exp: now() + 600e3, linkUserId: viewer ? viewer.id : '' });
+    OAUTH_STATE.set(state, {
+      provider,
+      channel,
+      wxChannel: provider === 'wechat' ? channel : '',
+      exp: now() + 600e3,
+      linkUserId: viewer ? viewer.id : ''
+    });
     const redirectUri = oauthBase(req) + '/api/oauth/' + provider + '/callback';
     let url;
     if (provider === 'wechat') {
-      const ua = String(req.headers['user-agent'] || '');
-      const inWechat = /MicroMessenger/i.test(ua);
-      const useMpAuth = inWechat || qp.get('mode') === 'mp';
-      const authorizeBase = useMpAuth
-        ? 'https://open.weixin.qq.com/connect/oauth2/authorize'
-        : cfg.meta.authorize;
-      const scope = useMpAuth ? 'snsapi_userinfo' : cfg.meta.scope;
-      url = authorizeBase + '?appid=' + encodeURIComponent(cfg.clientId) +
+      url = cfg.meta.authorize + '?appid=' + encodeURIComponent(cfg.clientId) +
         '&redirect_uri=' + encodeURIComponent(redirectUri) +
-        '&response_type=code&scope=' + encodeURIComponent(scope) +
+        '&response_type=code&scope=' + encodeURIComponent(cfg.meta.scope) +
         '&state=' + state + '#wechat_redirect';
     } else {
       url = cfg.meta.authorize + '?client_id=' + encodeURIComponent(cfg.clientId) +
@@ -2092,15 +2177,16 @@ async function handleApi(req, res, pathname) {
   const oauthCb = pathname.match(/^\/api\/oauth\/(gitee|github|wechat)\/callback$/);
   if (oauthCb && method === 'GET') {
     const provider = oauthCb[1];
-    const cfg = oauthCfg(provider);
     const fail = (msg) => {
       res.writeHead(302, { Location: '/index.html#oauth_error=' + encodeURIComponent(msg) });
       res.end();
     };
-    if (!cfg.ready) return fail(cfg.meta.label + ' 还没配置 Client ID / Secret');
     const state = String(qp.get('state') || '');
     const rec = OAUTH_STATE.get(state);
     if (!rec || rec.provider !== provider || rec.exp < now()) return fail('授权状态已过期，请重新点一次');
+    const channel = provider === 'wechat' ? (rec.wxChannel || rec.channel || 'web') : 'web';
+    const cfg = oauthCfg(provider, channel);
+    if (!cfg.ready) return fail(cfg.meta.label + ' 还没配置 AppID / AppSecret');
     if (provider !== 'wechat') OAUTH_STATE.delete(state);
     if (qp.get('error')) {
       OAUTH_STATE.delete(state);
@@ -2110,7 +2196,7 @@ async function handleApi(req, res, pathname) {
     if (!code) return fail('授权没有返回 code');
     let profile;
     try {
-      profile = await oauthProfile(provider, code, oauthBase(req) + '/api/oauth/' + provider + '/callback');
+      profile = await oauthProfile(provider, code, oauthBase(req) + '/api/oauth/' + provider + '/callback', channel);
     } catch (err) {
       OAUTH_STATE.delete(state);
       console.error('[oauth]', provider, err.message);
@@ -2274,7 +2360,7 @@ async function handleApi(req, res, pathname) {
   if (pathname === '/api/account/links' && method === 'GET') {
     const viewer = getSessionUser(req);
     if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
-    return sendJSON(res, 200, Object.assign({ ok: true }, accountLinks(viewer)));
+    return sendJSON(res, 200, Object.assign({ ok: true }, accountLinks(viewer, req)));
   }
 
   if (pathname === '/api/account/phone/code' && method === 'POST') {
@@ -2460,18 +2546,31 @@ async function handleApi(req, res, pathname) {
     if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
     const body = await readBody(req);
     const provider = String(body.provider || '');
+    const channel = body.channel === 'mp' ? 'mp' : 'web';
     if (!OAUTH[provider]) return sendJSON(res, 400, { ok: false, message: '不支持的平台' });
+    const settingsKey = provider === 'wechat' && channel === 'mp' ? 'wechatMp' : provider;
     db.settings = db.settings || {};
     db.settings.oauth = db.settings.oauth || {};
-    const prev = db.settings.oauth[provider] || {};
+    const prev = db.settings.oauth[settingsKey] || {};
     const clientId = String(body.clientId || '').trim();
     const clientSecret = String(body.clientSecret || '').trim();
-    db.settings.oauth[provider] = {
+    db.settings.oauth[settingsKey] = {
       clientId: clientId || prev.clientId || '',
       clientSecret: clientSecret || prev.clientSecret || ''
     };
     saveDB();
-    return sendJSON(res, 200, { ok: true, ready: !!(db.settings.oauth[provider].clientId && db.settings.oauth[provider].clientSecret) });
+    const web = oauthCfg('wechat', 'web');
+    const mp = oauthCfg('wechat', 'mp');
+    return sendJSON(res, 200, {
+      ok: true,
+      channel,
+      ready: provider === 'wechat' ? (web.ready || mp.ready) : !!(db.settings.oauth[settingsKey].clientId && db.settings.oauth[settingsKey].clientSecret),
+      webReady: web.ready,
+      mpReady: mp.ready,
+      envOverride: channel === 'mp'
+        ? !!(process.env.WECHAT_MP_APP_ID && process.env.WECHAT_MP_APP_SECRET)
+        : !!(process.env[OAUTH[provider].idEnv] && process.env[OAUTH[provider].secretEnv])
+    });
   }
 
   /* 管理员统一 SMTP 配置已移除：本版本不连接外部邮件服务，验证码直接回显，
@@ -2963,7 +3062,7 @@ async function handleApi(req, res, pathname) {
     touchPresence(user);
     saveDB();
     const unread = (user.notifications || []).filter((n) => !n.read).length;
-    const links = accountLinks(user);
+    const links = accountLinks(user, req);
     return sendJSON(res, 200, {
       ok: true,
       user: Object.assign(publicUser(user), { role: user.role, phone: user.phone || '', email: user.email || '' }),

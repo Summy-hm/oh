@@ -786,7 +786,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101j';
+  const BUILD_TAG = '20270101k';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -1632,7 +1632,110 @@
     });
   }
 
-  function openWechatQr(isBind) {
+  async function fetchWechatStatus(force) {
+    if (!force && state.providers && state.providers.wechat) return state.providers.wechat;
+    await refreshOauthButtons();
+    return (state.providers && state.providers.wechat) || {};
+  }
+
+  function openWechatGuide(rawInfo, isBind) {
+    const info = rawInfo || {};
+    const isAdmin = !!(state.user && state.user.role === 'admin') || !!info.adminCanConfigure;
+    const callback = info.callback || (location.origin + '/api/oauth/wechat/callback');
+    const local = info.local != null ? info.local : /^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(location.origin);
+    const inWechat = info.inWechat != null ? info.inWechat : /MicroMessenger/i.test(navigator.userAgent || '');
+    const mask = document.createElement('div');
+    mask.id = 'wxGuideMask';
+    mask.className = 'pv-mask on';
+    mask.innerHTML =
+      '<div class="bp-box wx-box" style="width:min(460px,94vw)">' +
+        '<h3>微信登录开通指引</h3>' +
+        (local ? '<div style="margin:0 0 12px;padding:10px 12px;border-radius:10px;background:rgba(255,193,7,.10);border:1px solid rgba(255,193,7,.28);color:#ffd98a;font-size:12.5px;line-height:1.7">' +
+          '<b>当前是 APK/本机服务地址。</b><br>微信开放平台不允许把 <code>127.0.0.1</code> 或局域网 IP 配成正式授权回调域，所以本机 APK 内不能直接完成网页微信 OAuth。请使用已配置的公网 HTTPS 站点（例如帽子云地址）登录；若要让 APK 原生拉起微信，需要另接微信开放平台「移动应用」SDK、应用签名和审核。' +
+        '</div>' : '') +
+        '<p class="hint" style="margin:0 0 10px;line-height:1.8">' +
+          (inWechat
+            ? '当前在微信内置浏览器中，应使用具备网页授权权限的公众号/服务号凭证。'
+            : '普通浏览器使用微信开放平台「网站应用」扫码登录；手机外部浏览器建议改用微信打开公网网址。') +
+        '</p>' +
+        '<p class="hint" style="margin:0 0 12px;word-break:break-all">授权回调地址：<br><code>' + esc(callback) + '</code></p>' +
+        (isAdmin ? (
+          '<div class="acct-cfg" style="text-align:left">' +
+            '<div class="cfg-row" data-wx-channel="web" style="display:block;margin-bottom:12px">' +
+              '<label class="hint" style="display:block;margin-bottom:6px">开放平台网站应用 AppID（电脑扫码）</label>' +
+              '<input data-role="id" type="text" value="' + esc(info.webClientId || '') + '" placeholder="wx 开头的网站应用 AppID" style="width:100%;margin-bottom:8px" />' +
+              '<input data-role="secret" type="text" autocomplete="off" spellcheck="false" placeholder="AppSecret（留空表示不修改）" style="width:100%;margin-bottom:8px" />' +
+              '<button class="mini" data-save-channel="web" type="button">保存网站应用</button>' +
+            '</div>' +
+            '<div class="cfg-row" data-wx-channel="mp" style="display:block;margin-bottom:12px">' +
+              '<label class="hint" style="display:block;margin-bottom:6px">公众号/服务号 AppID（微信内 H5 授权，可选）</label>' +
+              '<input data-role="id" type="text" value="' + esc(info.mpClientId || '') + '" placeholder="公众号 AppID；不填时兼容尝试网站应用凭证" style="width:100%;margin-bottom:8px" />' +
+              '<input data-role="secret" type="text" autocomplete="off" spellcheck="false" placeholder="公众号 AppSecret（留空表示不修改）" style="width:100%;margin-bottom:8px" />' +
+              '<button class="mini" data-save-channel="mp" type="button">保存公众号</button>' +
+            '</div>' +
+            '<p class="hint" id="wxGuideState">保存后立即生效；若服务器设置了 WECHAT_APP_ID / WECHAT_MP_APP_ID 环境变量，环境变量优先。</p>' +
+          '</div>'
+        ) : (
+          '<p class="hint" style="line-height:1.8">当前账号不是管理员。请管理员登录后在「我的 → 账号与安全 → 微信配置」填写 AppID / AppSecret；微信凭证不能由客户端伪造或绕过官方审核。</p>'
+        )) +
+        '<div class="bp-acts">' +
+          '<button class="btn btn-primary" id="wxGuideRetry" type="button">重新检测并继续</button>' +
+          '<button class="btn btn-ghost" id="wxGuideClose" type="button">关闭</button>' +
+        '</div>' +
+      '</div>';
+    document.body.appendChild(mask);
+
+    const close = () => mask.remove();
+    mask.addEventListener('click', (e) => { if (e.target === mask || e.target.id === 'wxGuideClose') close(); });
+    $('wxGuideRetry').addEventListener('click', async () => {
+      const btn = $('wxGuideRetry');
+      btn.disabled = true;
+      btn.textContent = '检测中…';
+      const latest = await fetchWechatStatus(true);
+      close();
+      if (latest.ready) openWechatQr(isBind);
+      else openWechatGuide(latest, isBind);
+    });
+
+    mask.querySelectorAll('[data-save-channel]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const rowEl = btn.closest('[data-wx-channel]');
+        const channel = btn.dataset.saveChannel;
+        const stateEl = $('wxGuideState');
+        btn.disabled = true;
+        try {
+          const d = await api('/api/admin/oauth', {
+            method: 'POST',
+            body: {
+              provider: 'wechat',
+              channel,
+              clientId: rowEl.querySelector('[data-role="id"]').value.trim(),
+              clientSecret: rowEl.querySelector('[data-role="secret"]').value.trim()
+            }
+          });
+          await fetchWechatStatus(true);
+          if (d.ready) {
+            toast('微信配置已保存', 'ok');
+            close();
+            openWechatQr(isBind);
+          } else {
+            stateEl.textContent = '已保存一项，但 AppID 和 AppSecret 还没补齐。';
+            btn.disabled = false;
+          }
+        } catch (err) {
+          if (stateEl) stateEl.textContent = err.message || '保存失败';
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  async function openWechatQr(isBind) {
+    const info = await fetchWechatStatus(false);
+    if (!info.ready) {
+      openWechatGuide(info, isBind);
+      return;
+    }
     // 手机上不展示扫码框，直接走微信 OAuth；用户仍需在微信页面手动确认授权。
     if (isMobileDevice()) {
       location.href = '/api/oauth/wechat/start';
@@ -1743,12 +1846,13 @@
       btn.classList.toggle('off', !ready);
       btn.title = ready
         ? (info && info.bound ? '已绑定：' + info.name : '点击授权登录 / 绑定')
-        : '管理员还没配置这个平台的 Client ID / Secret';
+        : (btn.dataset.oauth === 'wechat' ? '点击查看微信开通和配置方法' : '管理员还没配置这个平台的 Client ID / Secret');
       if (btn.dataset.oauth === 'wechat') {
         const label = btn.querySelector('span');
-        if (label) label.textContent = isMobileDevice() ? '微信授权' : '微信扫码';
+        if (label) label.textContent = (info && info.inWechat) ? '微信授权' : (isMobileDevice() ? '微信授权' : '微信扫码');
       }
     });
+    return providers;
   }
 
   document.querySelectorAll('[data-oauth]').forEach((btn) => {
@@ -2224,25 +2328,23 @@
         return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
       }
       if (!info.ready) {
-        return row(info.label, '站长还没开通权限', '<button class="ghost" disabled type="button">未开通</button>');
+        const canConfig = me2.role === 'admin' || info.adminCanConfigure;
+        const stateText = info.local ? '本机地址不能作为微信回调' : (info.inWechat && !info.mpReady ? '缺公众号网页授权配置' : '尚未配置');
+        return row(info.label, stateText, canConfig
+          ? '<button data-wx-guide type="button">去配置</button>'
+          : '<button class="ghost" disabled type="button">未开通</button>');
       }
       return row(info.label, '未绑定', '<button data-bind-oauth="' + key + '" type="button">去授权</button>');
     }).join('');
 
+    const wxInfo = (links.providers || {}).wechat || {};
     const adminCfg = me2.role === 'admin'
       ? '<div class="acct-cfg" id="acctCfg">' +
-          '<p class="cfg-tip">Gitee / GitHub 走<b>用户自备令牌直读</b>，站内不用配任何密钥；' +
-          '微信必须跳转授权，需要开放平台「网站应用」的 <b>AppID / AppSecret</b>，回调地址填：<br>' +
-          '<b>' + location.origin + '/api/oauth/wechat/callback</b></p>' +
-          ['wechat'].map((key) => {
-            const info = (links.providers || {})[key] || {};
-            const idWord = 'AppID';
-            const secWord = 'AppSecret';
-            return '<div class="cfg-row" data-cfg="' + key + '">' +
-              '<input type="text" data-role="id" placeholder="' + (info.label || key) + ' ' + idWord + '" />' +
-              '<input type="text" data-role="secret" autocomplete="off" spellcheck="false" placeholder="' + secWord + '（留空表示不修改，明文方便核对）" />' +
-              '<button class="mini" data-save type="button">保存</button></div>';
-          }).join('') +
+          '<p class="cfg-tip">Gitee / GitHub 走<b>用户自备令牌直读</b>，站内不用配任何密钥。微信网页授权需要公网可访问的 HTTPS 回调；' +
+          '当前回调地址：<br><b>' + esc(location.origin + '/api/oauth/wechat/callback') + '</b>' +
+          (wxInfo.local ? '<br><span style="color:#ffd98a">当前是 APK/本机地址，微信不会允许该回调；请在公网站点配置，或接入微信移动应用 SDK。</span>' : '') +
+          '</p>' +
+          '<button class="mini" id="openWxGuide" type="button">配置微信 AppID / AppSecret</button>' +
         '</div>'
       : '';
 
@@ -2480,6 +2582,13 @@
       });
     });
 
+    const wxGuideInfo = (me && me.links && me.links.providers && me.links.providers.wechat) || {};
+    card.querySelectorAll('[data-wx-guide]').forEach((btn) => {
+      btn.addEventListener('click', () => openWechatGuide(wxGuideInfo, true));
+    });
+    const openWxGuide = card.querySelector('#openWxGuide');
+    if (openWxGuide) openWxGuide.addEventListener('click', () => openWechatGuide(wxGuideInfo, true));
+
     const bindPhoneBtn = card.querySelector('[data-bind-phone]');
     if (bindPhoneBtn) {
       bindPhoneBtn.addEventListener('click', () => openBindPhone());
@@ -2494,28 +2603,6 @@
     bindPasswordSecurityCard();
     bindSmtpCard();
 
-    card.querySelectorAll('[data-cfg]').forEach((rowEl) => {
-      const provider = rowEl.dataset.cfg;
-      rowEl.querySelector('[data-save]').addEventListener('click', async () => {
-        const btn = rowEl.querySelector('[data-save]');
-        btn.disabled = true;
-        try {
-          const d = await api('/api/admin/oauth', {
-            method: 'POST',
-            body: {
-              provider,
-              clientId: rowEl.querySelector('[data-role="id"]').value.trim(),
-              clientSecret: rowEl.querySelector('[data-role="secret"]').value.trim()
-            }
-          });
-          toast(d.ready ? '已保存，这个平台可以用了' : '已保存，但还缺一项，先补齐才能用', d.ready ? 'ok' : 'err');
-          renderMe('games');
-        } catch (err) {
-          toast(err.message, 'err');
-          btn.disabled = false;
-        }
-      });
-    });
   }
 
   function bindPasswordSecurityCard() {
