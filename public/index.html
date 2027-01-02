@@ -836,8 +836,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.5.7';
-  const BUILD_TAG = '20270102m-code45';
+  const APP_VERSION = '3.5.8';
+  const BUILD_TAG = '20270102n-code46';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -4237,10 +4237,10 @@
       const remoteCode = p.remote && p.remote.code;
       const statusHtml = p.remoteUrl
         ? ' · <span style="color:#7ee787">GitHub 固定公网已发布</span>'
-        : remoteCode === 'token_required'
-          ? ' · <span style="color:#f0c674">仅本机链接：等待配置 GitHub Token</span>'
-          : p.remoteError
-            ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>'
+        : p.remoteError
+          ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>'
+          : remoteCode === 'token_required'
+            ? ' · <span style="color:#f0c674">仅本机链接：等待管理员配置 GitHub Token</span>'
             : ' · <span style="color:#f0c674">仅本机链接：尚未发布到 GitHub</span>';
       const retryHtml = !p.remoteUrl && (ghCfg.configured || ghCfg.canConfigure)
         ? '<button class="mini" data-pg-publish="' + esc(p.id) + '" type="button">' +

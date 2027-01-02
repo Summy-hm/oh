@@ -1,7 +1,7 @@
 {
-  "version": "3.5.7",
+  "version": "3.5.8",
   "package": "gamehub-package.json",
-  "sha256": "e30ede911f56132446aca305f1f98ce1dac6386982aaeb6206723dfd04579f7d",
-  "notes": "v3.5.7/code45：Token 改为仅管理员设置且全局共享；增强公开仓库分支/归档错误提示；进一步关闭手机端渐变动画与合成开销。",
-  "publishedAt": "2027-01-02T08:03:15Z"
+  "sha256": "fc219cac4fcce700046c1e4a32fa6f17d913fa67cfeb08cb2160ff6dbc7c8eca",
+  "notes": "v3.5.8/code46：Gitee 仓库导入增加 git 浅克隆兜底；修正旧 Token 状态覆盖真实发布错误。",
+  "publishedAt": "2027-01-02T08:14:47Z"
 }

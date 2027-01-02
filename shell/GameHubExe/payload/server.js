@@ -13,6 +13,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const net = require('net');
 const tls = require('tls');
@@ -7666,6 +7667,10 @@ async function publishPageToGithub(pageId) {
   const globalCfg = githubPagesConfig();
   if (!globalCfg.token) return { skipped: true, reason: 'no-token' };
   const existingPage = (db.pages || []).find((p) => String(p.id) === String(pageId));
+  if (globalCfg.token && existingPage && existingPage.remote &&
+      existingPage.remote.code === 'token_required') {
+    delete existingPage.remote.code;
+  }
   const pinnedRemote = existingPage && existingPage.remote &&
     (existingPage.remote.owner || existingPage.remote.repo) ? existingPage.remote : null;
   // 已发布页面固定沿用首次成功发布的 owner/repo/branch；管理员更换 Token 或默认仓库后，
@@ -8121,6 +8126,38 @@ async function fetchRepoDefaultBranch(info) {
   return String(json.default_branch || '').trim();
 }
 
+function cloneRepoToMap(info, branch) {
+  const cloneUrl = 'https://' + info.host + '/' + info.owner + '/' + info.repo + '.git';
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gamehub-clone-'));
+  const target = path.join(tmp, 'repo');
+  try {
+    const args = ['clone', '--depth', '1', '--single-branch'];
+    if (branch) args.push('--branch', branch);
+    args.push('--', cloneUrl, target);
+    const r = spawnSync('git', args, {
+      encoding: 'utf8',
+      timeout: 90000,
+      maxBuffer: 4 * 1024 * 1024,
+      env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' })
+    });
+    if (r.error) throw r.error;
+    if (r.status !== 0 || !fs.existsSync(path.join(target, '.git'))) {
+      const detail = String(r.stderr || r.stdout || '').split('\n').filter(Boolean).slice(-3).join(' ');
+      throw new Error('git clone 失败：' + detail.slice(0, 220));
+    }
+    const all = walkPageFiles(target);
+    const map = new Map();
+    for (const [rel, b64] of Object.entries(all)) {
+      if (rel === '.git' || rel.startsWith('.git/')) continue;
+      map.set(rel, Buffer.from(b64, 'base64'));
+    }
+    if (!map.size) throw new Error('克隆结果中没有文件');
+    return map;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function downloadRepoToMap(repoUrl, branch) {
   const info = parseRepoUrl(repoUrl);
   if (!info) throw new Error('仅支持公开的 github.com / gitee.com 仓库地址');
@@ -8152,12 +8189,21 @@ async function downloadRepoToMap(repoUrl, branch) {
     try {
       const zip = await pagesHttpBuffer(url);
       if (zip.length < 4 || zip[0] !== 0x50 || zip[1] !== 0x4b) {
-        throw new Error('归档地址没有返回 ZIP（分支可能不存在）');
+        throw new Error('归档地址没有返回 ZIP（Gitee 可能要求异步打包/验证）');
       }
       const map = stripTopLevelDir(unzipToMap(zip));
       return { map, branch: b };
-    } catch (e) {
-      failures.push(b + '：' + String(e.message || e).slice(0, 120));
+    } catch (archiveErr) {
+      // Gitee 网页归档会变成异步打包 HTML；公开仓库的浅克隆更稳定，作为兜底。
+      try {
+        const map = cloneRepoToMap(info, b);
+        return { map, branch: b, via: 'git-clone' };
+      } catch (cloneErr) {
+        failures.push(
+          b + '：归档 ' + String(archiveErr.message || archiveErr).slice(0, 90) +
+          '；克隆 ' + String(cloneErr.message || cloneErr).slice(0, 120)
+        );
+      }
     }
   }
   const detail = failures.slice(-3).join('；');
