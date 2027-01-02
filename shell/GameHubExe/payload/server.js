@@ -3199,8 +3199,8 @@ async function handleApi(req, res, pathname) {
 
   /* ---------------- 多端 data 同步：本机配对代理 ---------------- */
   const syncViewer = getSessionUser(req);
-  const syncLocal = isDirectLoopbackRequest(req);
-  const canManageSync = syncLocal || (syncViewer && syncViewer.role === 'admin');
+  // 设备配对/吊销和全局同步配置属于管理员能力；回环请求也不例外，避免本机普通会话绕过。
+  const canManageSync = !!(syncViewer && syncViewer.role === 'admin');
   const localDeviceRevokeMatch = pathname.match(/^\/api\/admin\/sync\/devices\/([^/]+)\/revoke$/);
 
   if (pathname === '/api/admin/sync/pair/start' && method === 'POST') {

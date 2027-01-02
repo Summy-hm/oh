@@ -836,8 +836,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.5.8';
-  const BUILD_TAG = '20270102n-code46';
+  const APP_VERSION = '3.5.9';
+  const BUILD_TAG = '20270102n-code47';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -3088,7 +3088,8 @@
       return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
     }).join('');
 
-    const adminCfg = syncAdminHTML();
+    // 多端同步与设备管理是全局管理能力，仅管理员入口渲染；服务端接口同样强制 admin。
+    const adminCfg = me2.role === 'admin' ? syncAdminHTML() : '';
 
     const passwordRow = row(
       '登录密码',

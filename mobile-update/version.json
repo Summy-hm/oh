@@ -1,7 +1,7 @@
 {
-  "version": "3.5.8",
+  "version": "3.5.9",
   "package": "gamehub-package.json",
-  "sha256": "f56c60c9e2ef3b5c3fbb2883d8a22d7ac4a968f89a3d6853ba191e7b5ba6c0a0",
-  "notes": "v3.5.8/code46：修复 Gitee 异步归档导致的公开仓库导入失败，增加等待重试与浅克隆兜底；修正旧 Token 状态误显示。",
-  "publishedAt": "2027-01-02T08:16:53Z"
+  "sha256": "d0d7390862ec14bcd2ebda70ea2418b64b310f0dfad1dab2be91bf687b1ecf47",
+  "notes": "v3.5.9/code47：设备管理与多端同步配置改为仅管理员可见、可用；服务端接口强制管理员权限。",
+  "publishedAt": "2027-01-02T08:25:05Z"
 }

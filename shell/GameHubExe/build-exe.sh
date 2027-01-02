@@ -13,8 +13,8 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="3.5.8"
-NODE_VERSION="v22.24.0"
+VERSION="3.5.9"
+NODE_VERSION="3.5.9"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
@@ -45,7 +45,7 @@ fi
 # 3) 图标 + 注入资源 + SEA 配置 --------------------------------------------------
 echo "[3/5] 生成图标与预处理..."
 python3 tools/make_ico.py
-GAMEHUB_VERSION="$VERSION" node tools/prepare.cjs
+GAMEHUB_VERSION="3.5.9" node tools/prepare.cjs
 
 # 4) 生成 SEA blob 并注入 -------------------------------------------------------
 echo "[4/5] 生成 SEA blob..."
