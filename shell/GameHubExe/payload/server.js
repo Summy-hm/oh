@@ -181,7 +181,159 @@ function newestBackup() {
   }
 }
 
+function realPathSafe(p) {
+  try { return fs.realpathSync(p); } catch (e) { return path.resolve(p); }
+}
+
+function legacyDataCandidates() {
+  const target = realPathSafe(DATA_DIR);
+  const found = new Map();
+  const add = (p) => {
+    try {
+      const abs = path.resolve(p);
+      if (!fs.statSync(abs).isDirectory() || realPathSafe(abs) === target) return;
+      const db = path.join(abs, 'db.json');
+      const pages = path.join(abs, 'pages');
+      let score = 0;
+      try { score = Math.max(score, fs.statSync(db).mtimeMs); } catch (e) {}
+      try { score = Math.max(score, fs.statSync(pages).mtimeMs); } catch (e) {}
+      try { score = Math.max(score, fs.statSync(abs).mtimeMs); } catch (e) {}
+      if (score > 0) found.set(abs, score);
+    } catch (e) {}
+  };
+
+  // 很老的版本在代码目录旁使用 ./data；APK/EXE 多版本目录为 apps/<version>/data。
+  add(path.join(ROOT, 'data'));
+  const appsRoot = path.join(ROOT, '..');
+  try {
+    for (const name of fs.readdirSync(appsRoot)) {
+      add(path.join(appsRoot, name, 'data'));
+    }
+  } catch (e) {}
+  return [...found.entries()].sort((a, b) => b[1] - a[1]).map(([p]) => p);
+}
+
+function copyMissingPath(src, dest) {
+  try {
+    if (!fs.existsSync(src)) return;
+    const st = fs.statSync(src);
+    if (st.isDirectory()) {
+      fs.mkdirSync(dest, { recursive: true });
+      // force:false 只补缺失文件，不覆盖新版本已有数据。
+      fs.cpSync(src, dest, { recursive: true, force: false, errorOnExist: false });
+    } else if (st.isFile() && !fs.existsSync(dest)) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+    }
+  } catch (e) {
+    appendCrashLog('legacy-data-copy:' + src, e);
+  }
+}
+
+function mergeLegacyPages(candidateDir) {
+  const legacyDbFile = path.join(candidateDir, 'db.json');
+  if (!fs.existsSync(legacyDbFile) || !fs.existsSync(DB_FILE)) return 0;
+  let legacy;
+  let current;
+  try {
+    legacy = JSON.parse(fs.readFileSync(legacyDbFile, 'utf8'));
+    current = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (e) {
+    return 0;
+  }
+  if (!Array.isArray(legacy.pages) || !Array.isArray(current.pages)) return 0;
+  const ids = new Set(current.pages.map((p) => String(p.id)));
+  let added = 0;
+  for (const page of legacy.pages) {
+    if (!page || page.id == null || ids.has(String(page.id))) continue;
+    current.pages.push(page);
+    ids.add(String(page.id));
+    added++;
+  }
+  if (added) {
+    const tmp = DB_FILE + '.merge-tmp';
+    fs.writeFileSync(tmp, JSON.stringify(current));
+    fs.renameSync(tmp, DB_FILE);
+  }
+  return added;
+}
+
+function importLegacyPackagedToken() {
+  if (process.env.GAMEHUB_GH_PAGES_TOKEN) return;
+  try {
+    if (githubPagesConfig().token) return;
+  } catch (e) { return; }
+
+  const roots = [ROOT];
+  try {
+    const appsRoot = path.join(ROOT, '..');
+    for (const name of fs.readdirSync(appsRoot)) roots.push(path.join(appsRoot, name));
+  } catch (e) {}
+
+  for (const root of roots) {
+    for (const name of ['github-pages.secret.json', 'pages-secret.generated.js']) {
+      const file = path.join(root, name);
+      try {
+        if (!fs.existsSync(file)) continue;
+        const text = fs.readFileSync(file, 'utf8');
+        let token = '';
+        let owner = '';
+        let repo = '';
+        if (name.endsWith('.json')) {
+          const json = JSON.parse(text);
+          token = json.token || json.GAMEHUB_GH_PAGES_TOKEN || '';
+          owner = json.owner || '';
+          repo = json.repo || '';
+        } else {
+          const m = text.match(/(?:ghp|github_pat)_[A-Za-z0-9_]{20,}/);
+          token = m ? m[0] : '';
+          const om = text.match(/owner\s*:\s*['"]([^'"]+)['"]/);
+          const rm = text.match(/repo\s*:\s*['"]([^'"]+)['"]/);
+          owner = om ? om[1] : '';
+          repo = rm ? rm[1] : '';
+        }
+        if (token) {
+          const patch = { token: token.trim() };
+          if (owner) patch.owner = owner;
+          if (repo) patch.repo = repo;
+          saveGithubPagesConfig(patch);
+          console.log('[pages] 已从旧版本地配置迁移 GitHub Token（已加密保存）');
+          return;
+        }
+      } catch (e) {}
+    }
+  }
+}
+
+function migrateLegacyRuntimeData() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const candidates = legacyDataCandidates();
+    if (!candidates.length) return;
+
+    for (const dir of candidates) {
+      for (const name of ['pages', 'uploads', 'files', 'blob']) {
+        copyMissingPath(path.join(dir, name), path.join(DATA_DIR, name));
+      }
+      for (const name of ['github-pages.json', '.github-pages.key', 'secret.key', 'update-url.txt']) {
+        copyMissingPath(path.join(dir, name), path.join(DATA_DIR, name));
+      }
+
+      if (!fs.existsSync(DB_FILE)) {
+        copyMissingPath(path.join(dir, 'db.json'), DB_FILE);
+      } else {
+        const added = mergeLegacyPages(dir);
+        if (added) console.log('[db] 从旧版本目录合并 Pages 记录：' + added + ' 条');
+      }
+    }
+    importLegacyPackagedToken();
+  } catch (e) {
+    appendCrashLog('legacy-data-migration', e);
+  }
+}
+
 function loadDB() {
+  migrateLegacyRuntimeData();
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   fs.mkdirSync(FILE_DIR, { recursive: true });
   fs.mkdirSync(BLOB_DIR, { recursive: true });
@@ -601,6 +753,15 @@ function hit(key, limit, windowMs) {
   return b.n <= limit;
 }
 const clientIP = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+
+// 仅承认没有反向代理转发头的直连回环请求。APK/EXE/WebView 访问 127.0.0.1 时满足；
+// 公网反向代理转发到本机的请求带有 X-Forwarded-For，不能借回环地址获得本机管理权限。
+function isDirectLoopbackRequest(req) {
+  if (!req || !req.socket) return false;
+  if (req.headers['x-forwarded-for'] || req.headers['x-real-ip']) return false;
+  const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  return ip === '127.0.0.1' || ip === '::1' || ip.startsWith('127.');
+}
 
 /* ==================== 在线状态 ==================== */
 const ONLINE_WINDOW = 120e3;   // 2 分钟内有心跳就算在线
@@ -6607,14 +6768,16 @@ function saveGithubPagesConfig(patch) {
   return next;
 }
 
-function githubPagesPublicConfig(user) {
+function githubPagesPublicConfig(user, req) {
   const cfg = githubPagesConfig();
+  const local = isDirectLoopbackRequest(req);
   return {
     configured: !!cfg.token,
     owner: cfg.owner,
     repo: cfg.repo,
     branch: cfg.branch,
-    canConfigure: !!(user && (user.role === 'admin' || user.id === 1))
+    local,
+    canConfigure: !!(local || (user && (user.role === 'admin' || user.id === 1)))
   };
 }
 
@@ -7038,12 +7201,13 @@ async function handlePagesApi(req, res, pathname) {
   if (!user) { sendJSON(res, 401, { ok: false, message: '请先登录' }); return true; }
 
   if (pathname === '/api/pages/config' && req.method === 'GET') {
-    return sendJSON(res, 200, { ok: true, config: githubPagesPublicConfig(user) }), true;
+    return sendJSON(res, 200, { ok: true, config: githubPagesPublicConfig(user, req) }), true;
   }
 
   if (pathname === '/api/pages/config' && req.method === 'POST') {
-    if (user.role !== 'admin' && user.id !== 1) {
-      return sendJSON(res, 403, { ok: false, message: '仅管理员可配置 Pages 发布令牌' }), true;
+    const canConfigurePages = isDirectLoopbackRequest(req) || user.role === 'admin' || user.id === 1;
+    if (!canConfigurePages) {
+      return sendJSON(res, 403, { ok: false, message: '仅管理员或本机回环访问可配置 Pages 发布令牌' }), true;
     }
     const body = await readBody(req, 32 * 1024);
     const current = githubPagesConfig();
@@ -7068,14 +7232,14 @@ async function handlePagesApi(req, res, pathname) {
       migratePagesToGithub().catch((e) => appendCrashLog('pages-github-migration', e));
       return sendJSON(res, 200, {
         ok: true,
-        config: githubPagesPublicConfig(user),
+        config: githubPagesPublicConfig(user, req),
         githubLogin: ghUser.login || '',
         message: 'Token 有效，Pages 仓库已准备好；已有页面将在后台继续发布。'
       }), true;
     } catch (e) {
       return sendJSON(res, 400, {
         ok: false,
-        config: githubPagesPublicConfig(user),
+        config: githubPagesPublicConfig(user, req),
         message: '保存失败：' + String(e.message || e).slice(0, 180)
       }), true;
     }

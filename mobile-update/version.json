@@ -1,7 +1,7 @@
 {
-  "version": "3.4.8",
+  "version": "3.4.9",
   "package": "gamehub-package.json",
-  "sha256": "f5c4816bc50af5c4068ee82c60609552ffbe59a28d18ccf18ca35ac3baf1c1ae",
-  "notes": "v3.4.8：Pages 区分本机链接与 GitHub 公网链接，支持失败重试；Token 首次由管理员填写并使用本机密钥加密保存，安装包和热更包不再内置 Token。",
-  "publishedAt": "2027-01-02T04:42:36Z"
+  "sha256": "0c50c658fe14af441d9270c5c87714f1ded98a572ab11f321a889318d3f83be9",
+  "notes": "v3.4.9：修复覆盖安装/热更后旧版本 Pages 文件与记录未迁移的问题；本机回环打开时显示 Token 配置入口和 GitHub Token 获取指引；旧版本地 Token 配置自动加密迁移。",
+  "publishedAt": "2027-01-02T04:59:59Z"
 }

@@ -4034,7 +4034,12 @@
   async function renderPages(box, me) {
     box.innerHTML = '<div class="pane-card"><p class="hint">正在加载 Pages…</p></div>';
     let pages = [];
-    let ghCfg = { configured: false, canConfigure: false, owner: 'Summy-hm', repo: 'gamehubplay' };
+    const pageHost = String(location.hostname || '').replace(/^\[|\]$/g, '');
+    const localPage = !pageHost || pageHost === 'localhost' || pageHost === '127.0.0.1' || pageHost === '::1' ||
+      /^10\./.test(pageHost) || /^192\.168\./.test(pageHost) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(pageHost);
+    let ghCfg = { configured: false, canConfigure: localPage, local: localPage, owner: 'Summy-hm', repo: 'gamehubplay' };
+    let configError = '';
     const [pagesResult, configResult] = await Promise.allSettled([
       api('/api/pages'),
       api('/api/pages/config')
@@ -4045,7 +4050,10 @@
     }
     pages = pagesResult.value.pages || [];
     if (configResult.status === 'fulfilled' && configResult.value.config) {
-      ghCfg = configResult.value.config;
+      ghCfg = Object.assign({}, ghCfg, configResult.value.config);
+    } else {
+      configError = configResult.reason && configResult.reason.message || '配置接口不可用';
+      if (localPage) ghCfg.canConfigure = true;
     }
 
     const rows = pages.map((p) => {
@@ -4083,24 +4091,43 @@
         '</td></tr>';
     }).join('');
 
+    const tokenHelpHtml =
+      '<details class="faq" style="margin:8px 0 12px">' +
+        '<summary>没有 Token？点这里看获取方法</summary>' +
+        '<div class="hint" style="line-height:1.8">' +
+          '<p>1. 打开 GitHub 官方 Token 创建页：<a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">创建细粒度 Token</a>。</p>' +
+          '<p>2. Repository access 选择 <b>Only select repositories</b>，并选中 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code>；如果仓库还没创建，保存 Token 后系统会尝试自动创建。</p>' +
+          '<p>3. Repository permissions 中把 <b>Contents</b> 设为 <b>Read and write</b>；如显示 <b>Pages</b> 权限，也设为 Read and write，然后生成并复制 Token。</p>' +
+          '<p>4. 也可使用旧版 Classic Token 并勾选 <code>repo</code> 权限，但细粒度 Token 的权限范围更小、更安全。Token 只在生成时显示一次，复制后粘贴到下方输入框。</p>' +
+        '</div>' +
+      '</details>';
+
     const ghCard = ghCfg.canConfigure ? (
       '<div class="pane-card" id="pgGhCard">' +
-        '<h3>GitHub 固定公网</h3>' +
+        '<h3>GitHub 固定公网 Token</h3>' +
         '<p class="hint">固定地址为 <code>https://' + esc((ghCfg.owner || 'Summy-hm').toLowerCase()) +
           '.github.io/' + esc(ghCfg.repo || 'gamehubplay') + '/pages/页面ID/</code>。' +
           (ghCfg.configured
             ? '当前已保存 Token；更换时粘贴新 Token 并保存。'
             : '首次使用请粘贴有 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code> 仓库 Contents 读写权限的 GitHub Token。Token 会用本机密钥加密后保存在应用私有数据目录，不会打进安装包，也不会通过查询接口返回页面。') +
         '</p>' +
+        tokenHelpHtml +
+        (configError ? '<p class="hint" style="color:#f0c674">配置状态接口暂时不可用（' + esc(configError) + '）。如果你刚通过热更升级，请完全关闭并重新打开 App；仍失败时安装最新完整 APK/EXE。</p>' : '') +
         '<div class="token-form">' +
           '<input id="pgGhToken" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
-            'placeholder="' + (ghCfg.configured ? '已保存；留空则不修改，填写则更换 Token' : '粘贴 GitHub Token') + '" style="flex:1;min-width:280px" />' +
+            'placeholder="' + (ghCfg.configured ? '已保存；留空则不修改，填写则更换 Token' : '粘贴 ghp_ / github_pat_ 开头的 GitHub Token') + '" style="flex:1;min-width:280px" />' +
           '<button class="btn btn-primary" id="pgGhSave" type="button">' + (ghCfg.configured ? '更新并发布' : '保存并发布') + '</button>' +
         '</div>' +
         '<p class="hint" id="pgGhStatus"></p>' +
         '<p class="form-err" id="pgGhErr"></p>' +
       '</div>'
-    ) : '';
+    ) : (
+      '<div class="pane-card" id="pgGhCard">' +
+        '<h3>GitHub 固定公网 Token</h3>' +
+        '<p class="hint">当前账号不是管理员，且不是从 APK/EXE 本机回环地址打开，因此不能配置 GitHub Token。请在运行 GameHub 服务的手机或电脑上打开 <code>127.0.0.1</code> 页面，或使用管理员账号进入“我的 → Pages”。Token 只需配置一次，配置后所有 Page 都可发布到 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code>。</p>' +
+        tokenHelpHtml +
+      '</div>'
+    );
 
     box.innerHTML =
       ghCard +

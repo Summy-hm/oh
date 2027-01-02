@@ -23,13 +23,8 @@ const DEFAULT_PORT = 3000;
 const DEFAULT_MANIFEST_URL =
   'https://gitee.com/tot130/oh/raw/main/mobile-update/version.json';
 
-const FILES = [
-  'server.js',
-  'package.json',
-  'public/index.html',
-  'public/play.html',
-  'public/qr.js'
-];
+// prepare.cjs 已递归收集完整 public/；释放内置目录时按嵌入清单逐文件写出，避免漏 jsqr.js。
+const FILES = Object.keys(EMBEDDED);
 
 function log() {
   console.log.apply(console, ['[GameHub]'].concat(Array.prototype.slice.call(arguments)));
