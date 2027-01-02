@@ -1234,9 +1234,9 @@ function syncConfig() {
   if (!cfg.deviceName) cfg.deviceName = defaults.deviceName;
   if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
   else if (!cfg.hubUrl) cfg.hubUrl = DEFAULT_SYNC_HUB;
-  if (process.env.GAMEHUB_SYNC_TOKEN) cfg.token = process.env.GAMEHUB_SYNC_TOKEN;
-  // 设备独立 Token 优先于旧版全员共享 Token。
-  if (cfg.deviceToken) cfg.token = cfg.deviceToken;
+  // 旧版硬编码共享 Token 对 Railway Hub 无效，不能从 sync.json 继承；
+  // 客户端只接受配对后签发的设备 Token，服务端可由环境变量提供主 Token。
+  cfg.token = cfg.deviceToken || process.env.GAMEHUB_SYNC_TOKEN || '';
   const forcedEnabled = process.env.GAMEHUB_SYNC_ENABLED;
   if (forcedEnabled === '1') cfg.enabled = true;
   else if (forcedEnabled === '0') cfg.enabled = false;
@@ -1250,8 +1250,7 @@ function syncConfig() {
 function saveSyncConfig(next) {
   const cfg = Object.assign(syncConfig(), next || {});
   if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
-  if (process.env.GAMEHUB_SYNC_TOKEN) cfg.token = process.env.GAMEHUB_SYNC_TOKEN;
-  if (cfg.deviceToken) cfg.token = cfg.deviceToken;
+  cfg.token = cfg.deviceToken || process.env.GAMEHUB_SYNC_TOKEN || '';
   if (HUB_SERVER_MODE) cfg.enabled = false;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(SYNC_CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
@@ -1268,8 +1267,8 @@ function publicSyncConfig() {
     nodeId: cfg.nodeId,
     intervalSec: cfg.intervalSec,
     hubMode: HUB_SERVER_MODE,
-    paired: !!(cfg.deviceToken || cfg.token),
-    authMode: cfg.deviceToken ? 'device' : (cfg.token ? 'shared' : 'none'),
+    paired: !!cfg.deviceToken,
+    authMode: cfg.deviceToken ? 'device' : (process.env.GAMEHUB_SYNC_TOKEN ? 'shared-env' : 'none'),
     deviceId: cfg.deviceId || '',
     deviceName: cfg.deviceName || '',
     role: cfg.role || '',

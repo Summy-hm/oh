@@ -1,7 +1,7 @@
 {
   "version": "3.5.2",
   "package": "gamehub-package.json",
-  "sha256": "9e9ff20e9fb92b912899d89e659e14aa603ddfeeff79f078fccd5e3e8efac2ca",
-  "notes": "v3.5.2：新增长期 Hub 免令牌输入配对、每台设备独立 Token、所有者批准/拒绝/吊销设备；APK 与 EXE 双向同步作品、待审队列、用户审核数据和文件。",
-  "publishedAt": "2027-01-02T06:11:08Z"
+  "sha256": "5bbc02fd9f47f6528e8b78367ff529b2882ab323edf1ba5c9f3414607a77cdae",
+  "notes": "v3.5.2：一键配对、设备独立 Token、批准/吊销与 APK/EXE 双向同步；自动忽略旧版失效共享 Token。",
+  "publishedAt": "2027-01-02T06:13:48Z"
 }
