@@ -1,16 +1,19 @@
 package com.tot.gamehub;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.PermissionRequest;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -43,7 +46,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "3.4.1";
+    private static final String BUILTIN_VERSION = "3.4.2";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -67,6 +70,8 @@ public class MainActivity extends Activity {
     private boolean pipelineStarted = false;
 
     private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingWebPermission;
+    private static final int REQ_WEB_CAMERA = 2002;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -770,6 +775,27 @@ public class MainActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean cameraRequest = false;
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) cameraRequest = true;
+                    }
+                    if (!cameraRequest) {
+                        request.deny();
+                        return;
+                    }
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                    } else {
+                        if (pendingWebPermission != null) pendingWebPermission.deny();
+                        pendingWebPermission = request;
+                        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_WEB_CAMERA);
+                    }
+                });
+            }
+
+            @Override
             public boolean onShowFileChooser(WebView view,
                                              ValueCallback<Uri[]> callback,
                                              FileChooserParams params) {
@@ -806,6 +832,23 @@ public class MainActivity extends Activity {
     private void updateAddressBar(boolean running) {
         if (statusText == null) return;
         statusText.setText(running ? "GameHub 本地服务" : "GameHub");
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_WEB_CAMERA) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (pendingWebPermission != null) {
+                if (granted) {
+                    pendingWebPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                } else {
+                    pendingWebPermission.deny();
+                    Toast.makeText(this, "未授予相机权限，可改用图片识别二维码", Toast.LENGTH_SHORT).show();
+                }
+                pendingWebPermission = null;
+            }
+        }
     }
 
     @Override

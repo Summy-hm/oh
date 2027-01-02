@@ -74,7 +74,7 @@ const MAX_PENDING_CODES = 10;      // 未用兑换码最多囤 10 个
 const CODE_LEN = 10;               // 兑换码长度（base64 片段）
 
 /* ==================== 数据层 ==================== */
-let db = { users: [], games: [], reports: [], orgs: [], pulls: [], pages: [], seq: 0, aliases: {}, settings: { oauth: {} }, scanTokens: {}, scanSessions: {}, loginTickets: {}, regCodes: [], regTickets: {} };
+let db = { users: [], games: [], reports: [], orgs: [], pulls: [], pages: [], seq: 0, aliases: {}, settings: { oauth: {}, sms: {} }, scanTokens: {}, scanSessions: {}, loginTickets: {}, regCodes: [], regTickets: {} };
 
 function normalizeUser(u) {
   const merged = Object.assign(
@@ -160,7 +160,9 @@ function readDBFile(file) {
     orgs: (parsed.orgs || []).map((o) => Object.assign({ members: [] }, o)),
     pulls: (parsed.pulls || []).filter((p) => p && p.id),
     seq: Number(parsed.seq) || 0,
-    settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : { oauth: {} },
+    settings: parsed.settings && typeof parsed.settings === 'object'
+      ? Object.assign({ oauth: {}, sms: {} }, parsed.settings)
+      : { oauth: {}, sms: {} },
     regCodes: Array.isArray(parsed.regCodes) ? parsed.regCodes : [],
     scanTokens: parsed.scanTokens || {},
     scanSessions: parsed.scanSessions || {},
@@ -1398,50 +1400,24 @@ async function oauthProfile(provider, code, redirectUri, channel = 'web') {
 
 function accountLinks(user, req = null) {
   const list = {};
-  ['gitee', 'github', 'wechat'].forEach((p) => {
+  // 微信网页/开放平台授权已按产品要求下线；历史绑定数据保留，但不再作为登录方式展示。
+  ['gitee', 'github'].forEach((p) => {
     const bound = user && user.oauth && user.oauth[p];
-    const tokenMode = p !== 'wechat';
-    if (p === 'wechat') {
-      const inWechat = req ? requestInWechat(req) : false;
-      const mobile = req ? requestIsMobile(req) : false;
-      const preferredChannel = inWechat ? 'mp' : 'web';
-      const preferred = oauthCfg('wechat', preferredChannel);
-      const web = oauthCfg('wechat', 'web');
-      const mp = oauthCfg('wechat', 'mp');
-      const base = req ? oauthBase(req) : '';
-      list.wechat = {
-        label: '微信',
-        mode: 'redirect',
-        ready: web.ready || mp.ready,
-        webReady: web.ready,
-        mpReady: mp.ready,
-        channel: preferred.channel,
-        channelFallback: preferred.fallback || '',
-        inWechat,
-        isMobile: mobile,
-        callback: base ? base + '/api/oauth/wechat/callback' : '',
-        publicBase: base,
-        local: base ? isLocalOauthBase(base) : false,
-        adminCanConfigure: !!(user && user.role === 'admin'),
-        webClientId: user && user.role === 'admin' ? web.clientId : '',
-        mpClientId: user && user.role === 'admin' ? (mp.fallback === 'web' ? '' : mp.clientId) : '',
-        bound: !!bound,
-        name: bound ? bound.name : '',
-        disabled: !(web.ready || mp.ready)
-      };
-      return;
-    }
     const cfg = oauthCfg(p);
     list[p] = {
       label: cfg.meta.label,
-      mode: tokenMode ? 'token' : 'redirect',
+      mode: 'token',
       ready: true,
       bound: !!bound,
       name: bound ? bound.name : '',
       disabled: false
     };
   });
-  return { phone: (user && user.phone) || '', providers: list };
+  return {
+    phone: (user && user.phone) || '',
+    providers: list,
+    sms: user && user.role === 'admin' ? smsAdminView() : { ready: smsReady(smsConfig()) }
+  };
 }
 
 /* 用访问令牌直接读用户（不走 OAuth 跳转） */
@@ -1880,6 +1856,9 @@ async function sendEmailCode(email, code, purpose, cfg) {
 }
 
 const PHONE_CODES = new Map();  // phone -> { code, exp, username, tries }
+const QR_LOGIN = new Map();     // 一次性扫码登录票据
+const USER_QR = new Map();      // 一次性个人二维码票据
+const USER_QR_LATEST = new Map(); // userId -> ticket
 const PHONE_RE = /^1[3-9]\d{9}$/;
 
 function phoneLookup(phone) {
@@ -1890,26 +1869,122 @@ function normalizePhone(v) {
   return String(v || '').replace(/[^\d]/g, '');
 }
 
-async function sendSmsCode(phone, code, purpose) {
-  const url = process.env.SMS_WEBHOOK_URL || process.env.SMS_WEBHOOK || '';
-  if (!url) {
-    throw new Error('服务器尚未配置短信发送通道（SMS_WEBHOOK_URL），手机验证码不能显示在接口或页面上');
+function smsConfig() {
+  const st = (db.settings && db.settings.sms) || {};
+  const envProvider = process.env.SMS_PROVIDER || (process.env.ALIYUN_SMS_KEY_ID ? 'aliyun' : 'webhook');
+  return {
+    provider: st.provider || envProvider,
+    webhookUrl: st.webhookUrl || process.env.SMS_WEBHOOK_URL || process.env.SMS_WEBHOOK || '',
+    webhookToken: st.webhookToken || process.env.SMS_WEBHOOK_TOKEN || '',
+    signName: st.signName || process.env.SMS_SIGN || 'GameHub',
+    codeParam: st.codeParam || process.env.SMS_CODE_PARAM || 'code',
+    aliyunKeyId: st.aliyunKeyId || process.env.ALIYUN_SMS_KEY_ID || '',
+    aliyunKeySecret: st.aliyunKeySecret || process.env.ALIYUN_SMS_KEY_SECRET || '',
+    aliyunSignName: st.aliyunSignName || process.env.ALIYUN_SMS_SIGN_NAME || '',
+    aliyunTemplateCode: st.aliyunTemplateCode || process.env.ALIYUN_SMS_TEMPLATE_CODE || ''
+  };
+}
+
+function smsReady(cfg = smsConfig()) {
+  if (cfg.provider === 'aliyun') {
+    return !!(cfg.aliyunKeyId && cfg.aliyunKeySecret && cfg.aliyunSignName && cfg.aliyunTemplateCode);
   }
+  return !!cfg.webhookUrl;
+}
+
+function smsAdminView() {
+  const c = smsConfig();
+  return {
+    provider: c.provider,
+    ready: smsReady(c),
+    signName: c.signName,
+    codeParam: c.codeParam,
+    webhookUrlConfigured: !!c.webhookUrl,
+    webhookTokenConfigured: !!c.webhookToken,
+    aliyunKeyId: c.aliyunKeyId,
+    aliyunKeySecretConfigured: !!c.aliyunKeySecret,
+    aliyunSignName: c.aliyunSignName,
+    aliyunTemplateCode: c.aliyunTemplateCode
+  };
+}
+
+function smsPercentEncode(value) {
+  return encodeURIComponent(String(value))
+    .replace(/\+/g, '%20')
+    .replace(/\*/g, '%2A')
+    .replace(/%7E/g, '~');
+}
+
+async function sendAliyunSms(cfg, phone, code) {
+  const params = {
+    Action: 'SendSms',
+    Version: '2017-05-25',
+    Format: 'JSON',
+    AccessKeyId: cfg.aliyunKeyId,
+    SignatureMethod: 'HMAC-SHA1',
+    Timestamp: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    SignatureVersion: '1.0',
+    SignatureNonce: crypto.randomBytes(16).toString('hex'),
+    PhoneNumbers: phone,
+    SignName: cfg.aliyunSignName,
+    TemplateCode: cfg.aliyunTemplateCode,
+    TemplateParam: JSON.stringify({ [cfg.codeParam || 'code']: code })
+  };
+  const canonical = Object.keys(params).sort().map((k) =>
+    smsPercentEncode(k) + '=' + smsPercentEncode(params[k])
+  ).join('&');
+  const stringToSign = 'GET&' + smsPercentEncode('/') + '&' + smsPercentEncode(canonical);
+  const signature = crypto
+    .createHmac('sha1', cfg.aliyunKeySecret + '&')
+    .update(stringToSign)
+    .digest('base64');
+  const url = 'https://dysmsapi.aliyuncs.com/?' + canonical + '&Signature=' + smsPercentEncode(signature);
+  const resp = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(10000) });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || data.Code !== 'OK') {
+    const message = data.Message || data.message || ('阿里云短信请求失败（HTTP ' + resp.status + '）');
+    const err = new Error(data.Code ? message + ' [' + data.Code + ']' : message);
+    err.code = 'sms_provider_failed';
+    throw err;
+  }
+  return { sent: true, provider: 'aliyun', bizId: data.BizId || '' };
+}
+
+async function sendSmsCode(phone, code, purpose) {
+  const cfg = smsConfig();
+  if (!smsReady(cfg)) {
+    const err = new Error('短信通道尚未配置：管理员请在「我的 → 账号与安全 → 短信发送配置」填写短信服务参数；验证码不会显示在页面或接口中。');
+    err.code = 'sms_not_configured';
+    throw err;
+  }
+
+  if (cfg.provider === 'aliyun') {
+    return sendAliyunSms(cfg, phone, code);
+  }
+
   const headers = { 'Content-Type': 'application/json' };
-  if (process.env.SMS_WEBHOOK_TOKEN) headers.Authorization = 'Bearer ' + process.env.SMS_WEBHOOK_TOKEN;
-  const resp = await fetch(url, {
+  if (cfg.webhookToken) headers.Authorization = 'Bearer ' + cfg.webhookToken;
+  const resp = await fetch(cfg.webhookUrl, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ phone, code, purpose: purpose || 'login', sign: process.env.SMS_SIGN || 'GameHub' }),
+    body: JSON.stringify({
+      phone,
+      code,
+      purpose: purpose || 'login',
+      sign: cfg.signName || 'GameHub',
+      templateParam: { [cfg.codeParam || 'code']: code }
+    }),
     signal: AbortSignal.timeout(8000)
   });
   let data = {};
   const text = await resp.text();
   try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text.slice(0, 200) }; }
-  if (!resp.ok || data.ok === false) {
-    throw new Error(data.message || data.error || ('短信通道请求失败（HTTP ' + resp.status + '）'));
+  if (!resp.ok || data.ok === false || data.success === false) {
+    const err = new Error(data.message || data.error || ('短信通道请求失败（HTTP ' + resp.status + '）'));
+    err.code = 'sms_provider_failed';
+    throw err;
   }
-  return { sent: true };
+  return { sent: true, provider: 'webhook' };
 }
 
 function validUsername(name) {
@@ -2070,6 +2145,49 @@ async function handleApi(req, res, pathname) {
     const viewer = getSessionUser(req);
     const links = accountLinks(viewer, req);
     return sendJSON(res, 200, { ok: true, providers: links.providers, hasPhone: !!(viewer && viewer.phone) });
+  }
+
+  if (pathname === '/api/sms/status' && method === 'GET') {
+    const cfg = smsConfig();
+    return sendJSON(res, 200, { ok: true, sms: { ready: smsReady(cfg), provider: cfg.provider } });
+  }
+
+  if (pathname === '/api/admin/sms' && method === 'GET') {
+    const viewer = getSessionUser(req);
+    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    return sendJSON(res, 200, { ok: true, sms: smsAdminView() });
+  }
+
+  if (pathname === '/api/admin/sms' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const body = await readBody(req);
+    const prev = (db.settings && db.settings.sms) || {};
+    const keep = (value, oldValue) => String(value == null ? '' : value).trim() || oldValue || '';
+    const provider = body.provider === 'aliyun' ? 'aliyun' : 'webhook';
+    db.settings = db.settings || {};
+    db.settings.sms = {
+      provider,
+      signName: keep(body.signName, prev.signName || process.env.SMS_SIGN || 'GameHub'),
+      codeParam: keep(body.codeParam, prev.codeParam || process.env.SMS_CODE_PARAM || 'code'),
+      webhookUrl: keep(body.webhookUrl, prev.webhookUrl),
+      webhookToken: keep(body.webhookToken, prev.webhookToken),
+      aliyunKeyId: keep(body.aliyunKeyId, prev.aliyunKeyId),
+      aliyunKeySecret: keep(body.aliyunKeySecret, prev.aliyunKeySecret),
+      aliyunSignName: keep(body.aliyunSignName || body.signName, prev.aliyunSignName || prev.signName),
+      aliyunTemplateCode: keep(body.aliyunTemplateCode, prev.aliyunTemplateCode)
+    };
+    saveDB();
+    return sendJSON(res, 200, { ok: true, sms: smsAdminView() });
+  }
+
+  // 微信授权已下线：旧页面、书签或回调地址统一明确返回 410，不再引导注册微信开放平台。
+  if (pathname.startsWith('/api/oauth/wechat')) {
+    return sendJSON(res, 410, {
+      ok: false,
+      code: 'wechat_disabled',
+      message: '微信登录/绑定已下线，请使用手机号、邮箱或账号密码登录。'
+    });
   }
 
   /* 微信内嵌二维码：站内出码，扫码后直接回调本站 */
@@ -2601,6 +2719,11 @@ async function handleApi(req, res, pathname) {
       if (!viewer.email) return sendJSON(res, 400, { ok: false, message: '当前账号还没绑定邮箱，无法用邮箱验证码设置密码' });
       email = normEmail(viewer.email);
     }
+    if (purpose === 'qr-unlock') {
+      if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+      if (!viewer.email) return sendJSON(res, 400, { ok: false, message: '当前账号还没绑定邮箱，不能用邮箱验证码刷新二维码' });
+      email = normEmail(viewer.email);
+    }
     if (!emailDomainOk(email)) return sendJSON(res, 400, { ok: false, message: '邮箱格式不对' });
     const owner = emailLookup(email);
     if (purpose === 'register' && owner) return sendJSON(res, 409, { ok: false, message: '这个邮箱已经注册过了，直接登录' });
@@ -2620,7 +2743,7 @@ async function handleApi(req, res, pathname) {
     let savedPort = 0;
     if (suppliedSmtpPass) {
       smtpPass = suppliedSmtpPass;
-    } else if (purpose === 'password' && viewer) {
+    } else if ((purpose === 'password' || purpose === 'qr-unlock') && viewer) {
       smtpPass = viewer.smtpPass || viewer.regCode || '';
       savedHost = viewer.smtpHost || '';
       savedPort = Number(viewer.smtpPort) || 0;
@@ -2646,6 +2769,7 @@ async function handleApi(req, res, pathname) {
       const detectedHost = explicitHost || savedHost || smtpHostForEmail(email);
       const tipByPurpose = {
         password: '请输入绑定邮箱的 SMTP 授权码（不是邮箱登录密码），服务器会通过 ' + detectedHost + ' 真实发送验证码。',
+        'qr-unlock': '刷新一次性二维码需要邮箱验证；请输入绑定邮箱的 SMTP 授权码（不是邮箱登录密码）。',
         register: '注册前请填写这个邮箱的 SMTP 授权码，服务器会自动识别 ' + detectedHost + ' 等发信服务器。',
         login: '首次在此服务器使用该邮箱登录时，请填写邮箱 SMTP 授权码；发送成功后可保存在本账号，下次无需重复填写。',
         bind: '换绑到新邮箱时，请填写新邮箱的 SMTP 授权码，验证码会发送到新邮箱。',
@@ -2932,6 +3056,205 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, user: publicUser(user), created: user.createdAt }, {
       'Set-Cookie': sessionCookie(req, createSessionToken(user.id), SESSION_TTL / 1000)
     });
+  }
+
+  /* ==================== 一次性个人二维码 ==================== */
+  if (pathname === '/api/account/user-qr' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+    if (!hit('userqr:' + viewer.id, 30, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '操作太频繁，稍后再试' });
+    }
+    const body = await readBody(req).catch(() => ({}));
+    for (const [ticket, rec] of USER_QR) if (rec.exp < now()) USER_QR.delete(ticket);
+
+    const oldTicket = USER_QR_LATEST.get(viewer.id);
+    const oldRec = oldTicket ? USER_QR.get(oldTicket) : null;
+    const oldActive = !!(oldRec && oldRec.userId === viewer.id && oldRec.status === 'active' && oldRec.exp > now());
+    const force = body.force === true;
+
+    // 已有未扫描二维码时幂等返回；被扫失效、过期或主动刷新时必须做一次敏感验证。
+    if (oldActive && !force) {
+      return sendJSON(res, 200, {
+        ok: true,
+        ticket: oldTicket,
+        qrText: oldRec.qrText,
+        status: 'active',
+        exp: oldRec.exp,
+        verified: false
+      });
+    }
+
+    const needsVerification = force || !!oldRec;
+    if (needsVerification) {
+      if (!hit('qrverify:' + viewer.id, 10, 600e3)) {
+        return sendJSON(res, 429, { ok: false, message: '验证错误次数过多，稍后再试' });
+      }
+      const method = String(body.method || '');
+      if (method === 'password') {
+        if (!viewer.salt || !verifyPassword(String(body.password || ''), viewer)) {
+          return sendJSON(res, 401, { ok: false, code: 'verify_failed', message: '密码不正确' });
+        }
+      } else if (method === 'recovery') {
+        if (!verifyRecovery(viewer, String(body.recoveryCode || ''))) {
+          return sendJSON(res, 401, { ok: false, code: 'verify_failed', message: '恢复码不正确' });
+        }
+      } else if (method === 'email') {
+        const email = normEmail(viewer.email);
+        const code = String(body.emailCode || '').replace(/\D/g, '');
+        const mailRec = email && EMAIL_CODES.get(email);
+        if (!mailRec || mailRec.exp < now() || mailRec.purpose !== 'qr-unlock' || mailRec.userId !== viewer.id) {
+          return sendJSON(res, 400, { ok: false, code: 'email_expired', message: '邮箱验证码已过期，请重新获取' });
+        }
+        if (mailRec.tries >= 5) {
+          EMAIL_CODES.delete(email);
+          return sendJSON(res, 429, { ok: false, message: '验证码错误次数过多，请重新获取' });
+        }
+        if (mailRec.code !== code) {
+          mailRec.tries += 1;
+          return sendJSON(res, 401, { ok: false, code: 'verify_failed', message: '邮箱验证码不正确' });
+        }
+        EMAIL_CODES.delete(email);
+      } else {
+        return sendJSON(res, 400, {
+          ok: false,
+          code: 'verification_required',
+          message: '刷新一次性二维码前，请验证密码、恢复码或邮箱验证码'
+        });
+      }
+    }
+
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const exp = now() + 24 * 3600e3;
+    const qrText = siteBase(req) + '/#/u/' + viewer.id + '?qr=' + ticket;
+    USER_QR.set(ticket, {
+      userId: viewer.id,
+      status: 'active',
+      createdAt: nowISO(),
+      exp,
+      qrText,
+      scannedAt: '',
+      scannedBy: ''
+    });
+    USER_QR_LATEST.set(viewer.id, ticket);
+    return sendJSON(res, 200, { ok: true, ticket, qrText, status: 'active', exp, verified: needsVerification });
+  }
+
+  if (pathname === '/api/account/user-qr/state' && method === 'GET') {
+    const viewer = getSessionUser(req);
+    if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+    const u = new URL(req.url, 'http://localhost');
+    const ticket = String(u.searchParams.get('t') || '');
+    const rec = USER_QR.get(ticket);
+    if (!rec || rec.userId !== viewer.id) return sendJSON(res, 404, { ok: false, status: 'missing' });
+    if (rec.exp < now()) return sendJSON(res, 200, { ok: true, status: 'expired' });
+    return sendJSON(res, 200, {
+      ok: true,
+      status: rec.status,
+      scannedAt: rec.scannedAt || '',
+      exp: rec.exp
+    });
+  }
+
+  if (pathname === '/api/user-qr/resolve' && method === 'GET') {
+    const u = new URL(req.url, 'http://localhost');
+    const ticket = String(u.searchParams.get('t') || '');
+    const rec = USER_QR.get(ticket);
+    if (!rec || rec.exp < now()) {
+      return sendJSON(res, 410, { ok: false, code: 'qr_expired', message: '二维码不存在或已过期' });
+    }
+    if (rec.status !== 'active') {
+      return sendJSON(res, 410, { ok: false, code: 'qr_consumed', message: '这个一次性二维码已被扫描，需要对方刷新后再扫' });
+    }
+    const target = db.users.find((x) => x.id === rec.userId);
+    if (!target) {
+      USER_QR.delete(ticket);
+      return sendJSON(res, 410, { ok: false, code: 'qr_expired', message: '用户不存在' });
+    }
+    const viewer = getSessionUser(req);
+    rec.status = 'scanned';
+    rec.scannedAt = nowISO();
+    rec.scannedBy = viewer ? viewer.id : '';
+    saveDB();
+    return sendJSON(res, 200, { ok: true, status: 'scanned', user: publicUser(target) });
+  }
+
+  /* ==================== 扫码登录（一次性票据 + 已登录设备确认） ==================== */
+  if (pathname === '/api/qr-login/start' && method === 'POST') {
+    if (!hit('qrstart:' + clientIP(req), 30, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '请求太频繁，稍后再试' });
+    }
+    for (const [key, rec] of QR_LOGIN) if (rec.exp < now()) QR_LOGIN.delete(key);
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const exp = now() + 5 * 60e3;
+    QR_LOGIN.set(ticket, { status: 'pending', exp, createdAt: nowISO(), startIp: clientIP(req) });
+    const url = siteBase(req) + '/#/qr-login?t=' + ticket;
+    return sendJSON(res, 200, {
+      ok: true,
+      ticket,
+      url,
+      qrText: url,
+      exp
+    });
+  }
+
+  if (pathname === '/api/qr-login/status' && method === 'GET') {
+    const u = new URL(req.url, 'http://localhost');
+    const ticket = String(u.searchParams.get('t') || '');
+    const rec = QR_LOGIN.get(ticket);
+    if (!rec || rec.exp < now()) {
+      QR_LOGIN.delete(ticket);
+      return sendJSON(res, 200, { ok: true, status: 'expired' });
+    }
+    if (rec.status === 'approved' && !rec.exchanged) {
+      const user = db.users.find((x) => x.id === rec.userId);
+      if (!user) {
+        QR_LOGIN.delete(ticket);
+        return sendJSON(res, 200, { ok: true, status: 'expired' });
+      }
+      rec.exchanged = true;
+      rec.exchangedAt = nowISO();
+      user.lastLoginAt = now();
+      saveDB();
+      return sendJSON(res, 200, { ok: true, status: 'confirmed', user: publicUser(user) }, {
+        'Set-Cookie': sessionCookie(req, createSessionToken(user.id), SESSION_TTL / 1000)
+      });
+    }
+    return sendJSON(res, 200, { ok: true, status: rec.status === 'approved' ? 'exchanged' : rec.status });
+  }
+
+  if (pathname === '/api/qr-login/confirm' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先在手机上登录 GameHub' });
+    if (!hit('qrconfirm:' + viewer.id, 30, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '确认太频繁，稍后再试' });
+    }
+    const body = await readBody(req);
+    const ticket = String(body.ticket || '').trim();
+    const rec = QR_LOGIN.get(ticket);
+    if (!rec || rec.exp < now()) {
+      QR_LOGIN.delete(ticket);
+      return sendJSON(res, 400, { ok: false, message: '二维码已过期，请刷新后重试' });
+    }
+    if (rec.status !== 'pending') {
+      return sendJSON(res, 409, { ok: false, message: '这个二维码已经处理过了' });
+    }
+    rec.status = 'approved';
+    rec.userId = viewer.id;
+    rec.username = viewer.username;
+    rec.approvedAt = nowISO();
+    return sendJSON(res, 200, { ok: true, message: '已确认，另一台设备即将登录' });
+  }
+
+  if (pathname === '/api/qr-login/cancel' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    const body = await readBody(req).catch(() => ({}));
+    const ticket = String(body.ticket || '').trim();
+    const rec = QR_LOGIN.get(ticket);
+    if (rec && (!viewer || rec.userId === viewer.id || rec.status === 'pending')) {
+      QR_LOGIN.delete(ticket);
+    }
+    return sendJSON(res, 200, { ok: true });
   }
 
   if (pathname === '/api/login' && method === 'POST') {
@@ -4328,6 +4651,30 @@ async function handleApi(req, res, pathname) {
       saveDB();
       return sendJSON(res, 200, { ok: true });
     }
+  }
+
+  /* 按用户 ID 或精确用户名查询公开资料；不暴露手机号、邮箱等隐私字段。 */
+  if (pathname === '/api/users/lookup' && method === 'GET') {
+    const u = new URL(req.url, 'http://localhost');
+    const q = String(u.searchParams.get('q') || '').trim();
+    if (q.length < 2 || q.length > 40) return sendJSON(res, 400, { ok: false, message: '输入用户 ID 或用户名' });
+    const target = /^[a-f0-9]{6,64}$/i.test(q)
+      ? db.users.find((x) => x.id === q.toLowerCase())
+      : db.users.find((x) => x.username.toLowerCase() === q.toLowerCase());
+    if (!target) return sendJSON(res, 404, { ok: false, message: '没有找到这个用户' });
+    const viewer = getSessionUser(req);
+    const games = visibleGames({}).filter((g) => g.ownerId === target.id);
+    return sendJSON(res, 200, {
+      ok: true,
+      user: {
+        id: target.id, username: target.username, createdAt: target.createdAt,
+        gameCount: games.length,
+        followers: (target.followers || []).length,
+        following: (target.following || []).length,
+        followed: !!(viewer && (viewer.following || []).includes(target.id)),
+        isMe: !!(viewer && viewer.id === target.id)
+      }
+    });
   }
 
   /* 作者主页 / 关注 */

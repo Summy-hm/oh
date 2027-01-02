@@ -31,6 +31,7 @@
   .auth-split{display:flex;align-items:center;gap:10px;margin:18px 0 12px;color:#6f7c9c;font-size:11.5px}
   .auth-split::before,.auth-split::after{content:'';flex:1;height:1px;background:rgba(255,255,255,.1)}
   .oauth-row{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}
+  .oauth-row-2{grid-template-columns:repeat(2,1fr)}
   .oauth-btn{display:flex;align-items:center;justify-content:center;gap:7px;padding:11px 6px;border-radius:11px;
     cursor:pointer;font-size:12.5px;color:#cdd6ea;border:1px solid rgba(255,255,255,.12);
     background:rgba(255,255,255,.03);transition:.16s}
@@ -78,7 +79,7 @@
   .acct-cfg .cfg-row input{flex:1;min-width:150px}
   .acct-cfg .cfg-row button{flex:0 0 auto}
   .acct-cfg .cfg-tip{font-size:11.5px;color:#7c89a8;line-height:1.8;margin:0}
-  @media (max-width:760px){.oauth-row{grid-template-columns:1fr 1fr 1fr;gap:6px}.oauth-btn{font-size:11.5px;padding:10px 3px}}
+  @media (max-width:760px){.oauth-row{grid-template-columns:1fr 1fr 1fr;gap:6px}.oauth-row-2{grid-template-columns:1fr 1fr}.oauth-btn{font-size:11.5px;padding:10px 3px}}
   #authView{position:relative;z-index:1;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 20px}
   .auth-shell{
     width:min(940px,100%);display:grid;grid-template-columns:1fr 1fr;overflow:hidden;border-radius:26px;
@@ -257,6 +258,15 @@
     background:linear-gradient(135deg,var(--accent),var(--cyan));box-shadow:0 12px 28px rgba(124,92,255,.35)}
   .profile .name h3{margin:0 0 5px;font-size:18px}
   .profile .name span{font-size:12px;color:var(--muted)}
+  .profile-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .profile-actions .mini{padding:7px 11px}
+  .qr-box{text-align:center}
+  .qr-box .qr-svg{display:inline-block;background:#fff;padding:12px;border-radius:14px;line-height:0;margin:10px 0}
+  .qr-box .qr-svg svg{width:230px;height:230px;max-width:72vw;max-height:72vw}
+  .qr-id{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;word-break:break-all;color:#b6c1da}
+  .scan-video{width:100%;max-height:52vh;background:#000;border-radius:14px;object-fit:cover}
+  .scan-frame{position:relative;overflow:hidden;border-radius:14px;background:#000}
+  .scan-frame::after{content:'';position:absolute;inset:18%;border:2px solid rgba(124,92,255,.85);border-radius:18px;box-shadow:0 0 0 999px rgba(0,0,0,.18);pointer-events:none}
   .stats{display:flex;gap:10px;margin-left:auto;flex-wrap:wrap}
   .stat{min-width:92px;padding:11px 14px;border-radius:14px;text-align:center;background:rgba(0,0,0,.22);border:1px solid var(--line)}
   .stat b{display:block;font-size:19px}
@@ -708,10 +718,9 @@
       <div class="switch-tip"><span id="switchText">还没有账号？</span><button id="switchBtn" type="button">立即注册</button></div>
 
       <div class="auth-split"><span>或用其他方式</span></div>
-      <div class="oauth-row">
+      <div class="oauth-row oauth-row-2">
         <button class="oauth-btn" data-oauth="gitee" type="button"><b>G</b><span>Gitee 令牌</span></button>
         <button class="oauth-btn" data-oauth="github" type="button"><b>◉</b><span>GitHub 令牌</span></button>
-        <button class="oauth-btn wx" data-oauth="wechat" type="button"><b>微</b><span>微信</span></button>
       </div>
       <button class="phone-toggle" id="phoneToggle" type="button">📱 手机号登录 / 注册</button>
       <div class="phone-box hidden" id="phoneBox">
@@ -733,6 +742,10 @@
         <button class="btn btn-primary" id="pLogin" type="button" style="width:100%;padding:12px">登录 / 注册</button>
         <p class="hint" id="pTip">手机号第一次登录会用上面的用户名自动建号，之后只填手机号 + 验证码。</p>
       </div>
+      <button class="phone-toggle" id="qrLoginToggle" type="button">扫码登录（用已登录的手机确认）</button>
+      <div class="phone-box hidden" id="qrLoginBox">
+        <div id="qrLoginView" class="qr-box"><p class="hint">正在生成登录二维码…</p></div>
+      </div>
     </div>
   </div>
 </div>
@@ -749,6 +762,7 @@
     </nav>
     <div class="top-right">
       <span class="presence off" id="presenceDot" title="在线状态">离线</span>
+      <button class="bell" id="scanTopBtn" type="button" title="扫一扫">扫码</button>
       <button class="bell" id="bellBtn" type="button" title="通知">🔔</button>
       <div class="user-chip">
         <div class="avatar" id="navAvatar">U</div>
@@ -763,6 +777,7 @@
 <div id="toast"></div>
 
 <script src="/qr.js"></script>
+<script src="/jsqr.js"></script>
 <script>
 (function () {
   'use strict';
@@ -786,7 +801,7 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270101k';
+  const BUILD_TAG = '20270102a';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = '页面构建 ' + BUILD_TAG;
@@ -1856,11 +1871,7 @@
   }
 
   document.querySelectorAll('[data-oauth]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const p = btn.dataset.oauth;
-      if (p === 'wechat') return openWechatQr();
-      openTokenLogin(p);
-    });
+    btn.addEventListener('click', () => openTokenLogin(btn.dataset.oauth));
   });
 
   /* 令牌登录 / 绑定弹层 */
@@ -2000,6 +2011,445 @@
       btn.disabled = false;
       btn.textContent = '登录 / 注册';
     }
+  });
+
+  /* ---------- 用户二维码 / 扫一扫 / 扫码登录 ---------- */
+  let qrLoginTimer = null;
+  let scanStream = null;
+  let scanRaf = 0;
+
+  function qrLoginTicketFromText(text) {
+    const s = String(text || '').trim();
+    let m = s.match(/^GHLOGIN:([a-f0-9]{16,128})$/i);
+    if (m) return m[1];
+    m = s.match(/[#?]t=([a-f0-9]{16,128})(?:&|$)/i);
+    if (m && /qr-login|login/i.test(s)) return m[1];
+    return '';
+  }
+
+  function userQrTicketFromText(text) {
+    const s = String(text || '').trim();
+    let m = s.match(/^GHUSERQR:([a-f0-9]{16,128})$/i);
+    if (m) return m[1];
+    m = s.match(/[?&]qr=([a-f0-9]{16,128})(?:&|$)/i);
+    return m ? m[1] : '';
+  }
+
+  function userIdFromQrText(text) {
+    const s = String(text || '').trim();
+    let m = s.match(/^GHUSER:([a-f0-9]{6,64})$/i);
+    if (m) return m[1];
+    m = s.match(/#\/u\/([a-f0-9]{6,64})(?:\?|$)/i);
+    if (m) return m[1];
+    m = s.match(/\/u\/([a-f0-9]{6,64})(?:\?|$)/i);
+    return m ? m[1] : '';
+  }
+
+  function externalActionFor(text) {
+    const s = String(text || '').trim();
+    if (/^(mqq|mqqapi|mqqwallet|tencent|qqbrowser):/i.test(s) || /qm\.qq\.com/i.test(s)) {
+      return { name: '打开 QQ', url: s };
+    }
+    if (/^(alipay|alipays|alipayqr):/i.test(s) || /qr\.alipay\.com/i.test(s)) {
+      return { name: '打开支付宝', url: s };
+    }
+    if (/^https?:\/\//i.test(s)) return { name: '打开链接', url: s };
+    return null;
+  }
+
+  function qrModal(id, title, bodyHTML) {
+    let mask = document.getElementById(id);
+    if (mask) mask.remove();
+    mask = document.createElement('div');
+    mask.id = id;
+    mask.className = 'pv-mask on';
+    mask.innerHTML = '<div class="bp-box" style="width:min(440px,94vw)">' +
+      '<h3>' + title + '</h3>' + bodyHTML + '</div>';
+    document.body.appendChild(mask);
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask || e.target.hasAttribute('data-qr-close')) mask.remove();
+    });
+    return mask;
+  }
+
+  function openMyQr() {
+    const u = state.user;
+    if (!u) return;
+    let pollTimer = null;
+    let method = 'password';
+    const mask = qrModal('myQrMask', '我的一次性二维码 / 用户 ID',
+      '<div id="myQrBody" class="qr-box"><p class="hint">正在生成二维码…</p></div>' +
+      '<div class="field" style="text-align:left;margin-top:12px">' +
+        '<label>按 ID / 用户名查用户</label>' +
+        '<div class="phone-line">' +
+          '<input id="userLookupQ" type="text" placeholder="输入用户 ID 或精确用户名" />' +
+          '<button class="btn btn-primary" id="userLookupBtn" type="button">查询</button>' +
+        '</div>' +
+        '<p class="hint" id="userLookupMsg"></p>' +
+      '</div>' +
+      '<div class="bp-acts"><button class="btn btn-ghost" data-qr-close type="button">关闭</button></div>');
+    const body = mask.querySelector('#myQrBody');
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask || e.target.hasAttribute('data-qr-close')) {
+        if (pollTimer) clearInterval(pollTimer);
+      }
+    });
+
+    const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+
+    function startPoll(ticket) {
+      stopPoll();
+      pollTimer = setInterval(async () => {
+        if (!mask.isConnected) return stopPoll();
+        try {
+          const st = await api('/api/account/user-qr/state?t=' + encodeURIComponent(ticket));
+          if (st.status === 'scanned') {
+            stopPoll();
+            renderVerify('二维码已被扫描并立即失效。验证身份后可刷新一个新的一次性二维码。');
+          } else if (st.status === 'expired') {
+            stopPoll();
+            renderVerify('二维码已过期。验证身份后可重新生成。');
+          }
+        } catch (e) {}
+      }, 2500);
+    }
+
+    function renderQr(d) {
+      stopPoll();
+      body.innerHTML =
+        '<div class="qr-svg">' + QRCode.svg(d.qrText, { width: 230 }) + '</div>' +
+        '<p class="hint" id="qrStateText">等待扫描；该二维码只能被成功识别一次。</p>' +
+        '<p class="qr-id">用户 ID：' + esc(u.id) + '</p>' +
+        '<div class="phone-line" style="margin:10px 0">' +
+          '<button class="btn btn-ghost" id="copyUid" type="button">复制 ID</button>' +
+          '<button class="btn btn-ghost" id="refreshQr" type="button">验证并刷新</button>' +
+        '</div>';
+      body.querySelector('#copyUid').addEventListener('click', () => copyText(u.id));
+      body.querySelector('#refreshQr').addEventListener('click', () => {
+        renderVerify('刷新一次性二维码需要再次验证身份。');
+      });
+      startPoll(d.ticket);
+    }
+
+    function renderVerify(message) {
+      stopPoll();
+      const emailReady = !!(u.email);
+      body.innerHTML =
+        '<p class="hint" style="color:#ffd98a">' + esc(message || '刷新二维码前请验证身份。') + '</p>' +
+        '<div class="seg" style="margin:10px 0">' +
+          '<button type="button" data-qr-method="password" class="' + (method === 'password' ? 'active' : '') + '">密码</button>' +
+          '<button type="button" data-qr-method="recovery" class="' + (method === 'recovery' ? 'active' : '') + '">恢复码</button>' +
+          '<button type="button" data-qr-method="email" class="' + (method === 'email' ? 'active' : '') + '">邮箱验证码</button>' +
+        '</div>' +
+        '<div id="qrVerifyFields"></div>' +
+        '<p class="hint" id="qrVerifyMsg"></p>' +
+        '<button class="btn btn-primary" id="qrVerifyGo" type="button" style="width:100%">验证并生成新二维码</button>';
+
+      const fields = body.querySelector('#qrVerifyFields');
+      const paintFields = () => {
+        body.querySelectorAll('[data-qr-method]').forEach((b) => b.classList.toggle('active', b.dataset.qrMethod === method));
+        if (method === 'password') {
+          fields.innerHTML = '<input id="qrPassword" type="password" autocomplete="current-password" placeholder="当前账号密码" />';
+        } else if (method === 'recovery') {
+          fields.innerHTML = '<input id="qrRecovery" type="text" autocomplete="off" placeholder="xxxx-xxxx-xxxx-xxxx 恢复码" />';
+        } else {
+          fields.innerHTML = emailReady
+            ? '<div class="phone-line"><input id="qrEmailCode" inputmode="numeric" maxlength="6" placeholder="邮箱 6 位验证码" />' +
+              '<button class="btn btn-ghost" id="qrEmailSend" type="button">获取验证码</button></div>' +
+              '<input id="qrSmtpPass" type="password" autocomplete="new-password" placeholder="邮箱 SMTP 授权码（已保存可留空）" style="margin-top:8px" />'
+            : '<p class="hint" style="color:#ff8fa4">当前账号未绑定邮箱，请改用密码或恢复码。</p>';
+        }
+      };
+      body.querySelectorAll('[data-qr-method]').forEach((b) => b.addEventListener('click', () => {
+        method = b.dataset.qrMethod;
+        paintFields();
+      }));
+      paintFields();
+
+      const sendBtn = body.querySelector('#qrEmailSend');
+      if (sendBtn) sendBtn.addEventListener('click', async () => {
+        sendBtn.disabled = true;
+        try {
+          const smtpPass = body.querySelector('#qrSmtpPass').value.trim();
+          const d = await api('/api/email/code', {
+            method: 'POST',
+            body: { purpose: 'qr-unlock', smtpPass }
+          });
+          body.querySelector('#qrVerifyMsg').textContent = d.message || '验证码已发送';
+        } catch (err) {
+          body.querySelector('#qrVerifyMsg').style.color = '#ff8fa4';
+          body.querySelector('#qrVerifyMsg').textContent = err.message;
+        } finally {
+          setTimeout(() => { sendBtn.disabled = false; }, 4000);
+        }
+      });
+
+      body.querySelector('#qrVerifyGo').addEventListener('click', async () => {
+        const msg = body.querySelector('#qrVerifyMsg');
+        const payload = { force: true, method };
+        if (method === 'password') payload.password = body.querySelector('#qrPassword').value;
+        if (method === 'recovery') payload.recoveryCode = body.querySelector('#qrRecovery').value;
+        if (method === 'email') {
+          payload.emailCode = body.querySelector('#qrEmailCode').value.replace(/\D/g, '');
+          payload.smtpPass = body.querySelector('#qrSmtpPass').value.trim();
+        }
+        try {
+          const d = await api('/api/account/user-qr', { method: 'POST', body: payload });
+          renderQr(d);
+        } catch (err) {
+          msg.style.color = '#ff8fa4';
+          msg.textContent = err.message;
+        }
+      });
+    }
+
+    async function issue(payload) {
+      try {
+        const d = await api('/api/account/user-qr', { method: 'POST', body: payload || {} });
+        renderQr(d);
+      } catch (err) {
+        if (err.code === 'verification_required') renderVerify(err.message);
+        else {
+          body.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>' +
+            '<button class="btn btn-primary" id="qrRetry" type="button">重试</button>';
+          body.querySelector('#qrRetry').addEventListener('click', () => issue({}));
+        }
+      }
+    }
+
+    const doLookup = async () => {
+      const q = mask.querySelector('#userLookupQ').value.trim();
+      const msg = mask.querySelector('#userLookupMsg');
+      if (!q) { msg.textContent = '请输入 ID 或用户名'; return; }
+      msg.style.color = '#8b98b7';
+      msg.textContent = '查询中…';
+      try {
+        const d = await api('/api/users/lookup?q=' + encodeURIComponent(q));
+        msg.innerHTML = '找到：<b>' + esc(d.user.username) + '</b>';
+        location.hash = '#/u/' + d.user.id;
+        mask.remove();
+      } catch (err) {
+        msg.style.color = '#ff8fa4';
+        msg.textContent = err.message;
+      }
+    };
+    mask.querySelector('#userLookupBtn').addEventListener('click', doLookup);
+    mask.querySelector('#userLookupQ').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
+
+    issue({});
+  }
+
+  function stopScanner() {
+    cancelAnimationFrame(scanRaf);
+    if (scanStream) {
+      scanStream.getTracks().forEach((t) => t.stop());
+      scanStream = null;
+    }
+  }
+
+  function showScanResult(mask, text) {
+    const box = mask.querySelector('#scanResult');
+    const loginTicket = qrLoginTicketFromText(text);
+    const userQrTicket = userQrTicketFromText(text);
+    const uid = userIdFromQrText(text);
+    if (userQrTicket) {
+      box.innerHTML = '<p>正在读取一次性用户二维码…</p>';
+      api('/api/user-qr/resolve?t=' + encodeURIComponent(userQrTicket), { method: 'GET' }).then((d) => {
+        box.innerHTML = '<p style="color:#3ddc97">二维码已扫描失效，用户：<b>' + esc(d.user.username) + '</b></p>' +
+          '<button class="btn btn-primary" id="openUserPage" type="button">查看主页</button>';
+        box.querySelector('#openUserPage').addEventListener('click', () => {
+          location.hash = '#/u/' + d.user.id;
+          mask.remove();
+        });
+      }).catch((err) => {
+        box.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>';
+      });
+      return;
+    }
+    if (loginTicket) {
+      if (!state.user) {
+        box.innerHTML = '<p style="color:#ffd98a">这是 GameHub 登录码。请先在当前手机登录 GameHub，再重新扫码确认。</p>' +
+          '<p class="qr-id">' + esc(text.slice(0, 80)) + '</p>';
+        return;
+      }
+      box.innerHTML = '<p>识别到 GameHub 登录请求，正在确认…</p>';
+      confirmQrLoginTicket(loginTicket).then(() => {
+        mask.remove();
+        toast('已确认登录', 'ok');
+      }).catch((err) => {
+        box.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>';
+      });
+      return;
+    }
+    if (uid) {
+      box.innerHTML = '<p>识别到 GameHub 用户主页。</p><button class="btn btn-primary" id="openUserPage" type="button">查看用户</button>';
+      box.querySelector('#openUserPage').addEventListener('click', () => {
+        location.hash = '#/u/' + uid;
+        mask.remove();
+      });
+      return;
+    }
+    const ext = externalActionFor(text);
+    if (ext) {
+      box.innerHTML = '<p class="qr-id">' + esc(text.slice(0, 160)) + '</p>' +
+        '<button class="btn btn-primary" id="openExternal" type="button">' + ext.name + '</button>';
+      box.querySelector('#openExternal').addEventListener('click', () => { window.location.href = ext.url; });
+      return;
+    }
+    box.innerHTML = '<p class="qr-id">' + esc(text) + '</p>' +
+      '<button class="btn btn-ghost" id="copyScanText" type="button">复制内容</button>';
+    box.querySelector('#copyScanText').addEventListener('click', () => copyText(text));
+  }
+
+  async function scanImageFile(file, mask) {
+    if (!window.jsQR) throw new Error('二维码识别库未加载');
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const code = window.jsQR(image.data, image.width, image.height, { inversionAttempts: 'attemptBoth' });
+    if (!code || !code.data) throw new Error('图片里没有识别到二维码');
+    showScanResult(mask, code.data);
+  }
+
+  function openScanner() {
+    if (!state.user) {
+      toast('请先登录后再使用扫一扫', 'err');
+      return;
+    }
+    const mask = qrModal('scanMask', '扫一扫',
+      '<div class="scan-frame"><video class="scan-video" id="scanVideo" playsinline muted></video></div>' +
+      '<p class="hint" id="scanTip">正在打开摄像头…；也可以拍照或选择二维码图片识别。</p>' +
+      '<input type="file" id="scanFile" accept="image/*" capture="environment" style="width:100%;margin:8px 0" />' +
+      '<div id="scanResult"></div>' +
+      '<div class="bp-acts"><button class="btn btn-ghost" data-qr-close type="button">关闭</button></div>');
+    mask.addEventListener('click', (e) => { if (e.target === mask || e.target.hasAttribute('data-qr-close')) stopScanner(); });
+    const video = mask.querySelector('#scanVideo');
+    const tick = () => {
+      if (!mask.isConnected) return stopScanner();
+      if (video.readyState >= video.HAVE_ENOUGH_DATA && window.jsQR) {
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const code = window.jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
+        if (code && code.data) {
+          stopScanner();
+          showScanResult(mask, code.data);
+          return;
+        }
+      }
+      scanRaf = requestAnimationFrame(tick);
+    };
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.jsQR) {
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then((stream) => {
+        if (!mask.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
+        scanStream = stream;
+        video.srcObject = stream;
+        video.play().then(tick).catch(() => {
+          mask.querySelector('#scanTip').textContent = '摄像头打开失败，可选择二维码图片识别。';
+        });
+      }).catch(() => {
+        mask.querySelector('#scanTip').textContent = '无法直接打开摄像头（需 HTTPS/本机地址和权限），可拍照或选择图片识别。';
+      });
+    } else {
+      mask.querySelector('#scanTip').textContent = '当前浏览器不支持实时识别，请拍照或选择二维码图片。';
+    }
+    mask.querySelector('#scanFile').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try { await scanImageFile(file, mask); }
+      catch (err) { mask.querySelector('#scanResult').innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>'; }
+    });
+  }
+
+  async function confirmQrLoginTicket(ticket) {
+    return api('/api/qr-login/confirm', { method: 'POST', body: { ticket } });
+  }
+
+  function qrTicketFromHash() {
+    const m = (location.hash || '').match(/qr-login\?t=([^&]+)/i);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  async function handleQrHashAfterLogin() {
+    const hash = location.hash || '';
+    const userQr = (hash.match(/[?&]qr=([a-f0-9]{16,128})(?:&|$)/i) || [])[1];
+    if (userQr) {
+      const cleanHash = hash.replace(/([?&])qr=[a-f0-9]+&?/i, (m, sep) => {
+        const hasOther = hash.includes(sep === '?' ? '&' : '?');
+        return hasOther ? sep : '';
+      }).replace(/[?&]$/, '');
+      try { history.replaceState(null, '', location.pathname + cleanHash); } catch (e) {}
+      try {
+        const d = await api('/api/user-qr/resolve?t=' + encodeURIComponent(userQr));
+        toast('已扫描 ' + d.user.username + ' 的一次性二维码', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+      return false;
+    }
+    const ticket = qrTicketFromHash();
+    if (!ticket || !state.user) return false;
+    try { history.replaceState(null, '', location.pathname + '#/home'); } catch (e) {}
+    try {
+      await confirmQrLoginTicket(ticket);
+      toast('扫码登录已确认', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+    return true;
+  }
+
+  async function openQrLogin() {
+    const box = $('qrLoginBox');
+    const view = $('qrLoginView');
+    box.classList.remove('hidden');
+    if (qrLoginTimer) clearInterval(qrLoginTimer);
+    view.innerHTML = '<p class="hint">正在生成登录二维码…</p>';
+    try {
+      const d = await api('/api/qr-login/start', { method: 'POST' });
+      view.innerHTML =
+        '<div class="qr-svg">' + QRCode.svg(d.qrText, { width: 220 }) + '</div>' +
+        '<p class="hint" id="qrLoginState">用已登录 GameHub 的手机扫码并确认；二维码 5 分钟内有效。</p>' +
+        '<button class="mini" id="qrLoginRefresh" type="button">刷新二维码</button>';
+      const poll = async () => {
+        try {
+          const r = await fetch('/api/qr-login/status?t=' + encodeURIComponent(d.ticket), { credentials: 'same-origin' });
+          const s = await r.json();
+          const stateEl = $('qrLoginState');
+          if (s.status === 'confirmed' && s.user) {
+            clearInterval(qrLoginTimer);
+            if (stateEl) stateEl.textContent = '确认成功，正在进入…';
+            state.user = s.user;
+            await enterApp();
+          } else if (s.status === 'expired') {
+            clearInterval(qrLoginTimer);
+            if (stateEl) stateEl.textContent = '二维码已过期，点刷新重试。';
+          } else if (s.status === 'exchanged') {
+            clearInterval(qrLoginTimer);
+          }
+        } catch (e) {}
+      };
+      qrLoginTimer = setInterval(poll, 2000);
+      view.querySelector('#qrLoginRefresh').addEventListener('click', () => { clearInterval(qrLoginTimer); openQrLogin(); });
+    } catch (err) {
+      view.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>';
+    }
+  }
+
+  $('scanTopBtn').addEventListener('click', openScanner);
+  $('qrLoginToggle').addEventListener('click', () => {
+    const box = $('qrLoginBox');
+    const willOpen = box.classList.contains('hidden');
+    box.classList.toggle('hidden', !willOpen);
+    if (willOpen) openQrLogin();
+    else if (qrLoginTimer) clearInterval(qrLoginTimer);
   });
 
   $('logoutBtn').addEventListener('click', async () => {
@@ -2304,6 +2754,38 @@
     return p ? p.slice(0, 3) + '****' + p.slice(-4) : '';
   }
 
+  function smsAdminHTML(sms) {
+    const s = sms || {};
+    const readyText = s.ready
+      ? '<span style="color:#3ddc97">已配置，可发送验证码</span>'
+      : '<span style="color:#ffd98a">未配置，手机号验证码还不能发送</span>';
+    return '<div class="acct-cfg" id="smsCfg">' +
+      '<p class="cfg-tip"><b>短信发送配置</b>：' + readyText + '<br>' +
+      '支持通用 Webhook 和阿里云短信。密钥只保存在服务端数据库，页面不会回显已保存的 Secret。</p>' +
+      '<div class="field" style="margin:8px 0"><label>短信通道</label>' +
+        '<select id="smsProvider">' +
+          '<option value="webhook"' + (s.provider !== 'aliyun' ? ' selected' : '') + '>通用 Webhook</option>' +
+          '<option value="aliyun"' + (s.provider === 'aliyun' ? ' selected' : '') + '>阿里云短信</option>' +
+        '</select></div>' +
+      '<div data-sms-panel="webhook">' +
+        '<input id="smsWebhookUrl" type="text" autocomplete="off" spellcheck="false" placeholder="' + (s.webhookUrlConfigured ? 'Webhook 地址已保存；留空不修改' : 'https://your-sms-gateway.example/send') + '" style="width:100%;margin-bottom:8px" />' +
+        '<input id="smsWebhookToken" type="password" autocomplete="new-password" placeholder="' + (s.webhookTokenConfigured ? 'Bearer Token 已保存；留空不修改' : 'Bearer Token（可选）') + '" style="width:100%;margin-bottom:8px" />' +
+      '</div>' +
+      '<div data-sms-panel="aliyun" class="hidden">' +
+        '<input id="smsAliKeyId" type="text" autocomplete="off" spellcheck="false" value="' + esc(s.aliyunKeyId || '') + '" placeholder="阿里云 AccessKey ID" style="width:100%;margin-bottom:8px" />' +
+        '<input id="smsAliKeySecret" type="password" autocomplete="new-password" placeholder="' + (s.aliyunKeySecretConfigured ? 'AccessKey Secret 已保存；留空不修改' : '阿里云 AccessKey Secret') + '" style="width:100%;margin-bottom:8px" />' +
+        '<input id="smsAliSign" type="text" autocomplete="off" value="' + esc(s.aliyunSignName || s.signName || '') + '" placeholder="短信签名，例如 GameHub" style="width:100%;margin-bottom:8px" />' +
+        '<input id="smsAliTpl" type="text" autocomplete="off" value="' + esc(s.aliyunTemplateCode || '') + '" placeholder="模板 CODE，例如 SMS_123456789；模板变量用 ${code}" style="width:100%;margin-bottom:8px" />' +
+      '</div>' +
+      '<div class="phone-line">' +
+        '<input id="smsSignName" type="text" autocomplete="off" value="' + esc(s.signName || 'GameHub') + '" placeholder="Webhook 签名/署名" />' +
+        '<input id="smsCodeParam" type="text" autocomplete="off" value="' + esc(s.codeParam || 'code') + '" placeholder="验证码字段名" />' +
+      '</div>' +
+      '<div style="margin-top:10px"><button class="mini" id="saveSmsCfg" type="button">保存短信配置</button> ' +
+      '<span class="cfg-tip" id="smsCfgMsg"></span></div>' +
+    '</div>';
+  }
+
   function accountCardHTML(me) {
     const links = me.links || { phone: '', providers: {} };
     const me2 = me.user || {};
@@ -2318,35 +2800,15 @@
       ? row('手机号', maskPhone(links.phone), '<button class="ghost" data-unbind="phone" type="button">解绑</button>')
       : row('手机号', '未绑定', '<button data-bind-phone type="button">绑定手机号</button>');
 
-    const pRows = ['gitee', 'github', 'wechat'].map((key) => {
-      const info = (links.providers || {})[key] || { label: key, ready: false, bound: false };
-      const tokenMode = key !== 'wechat';
+    const pRows = ['gitee', 'github'].map((key) => {
+      const info = (links.providers || {})[key] || { label: key, ready: true, bound: false };
       if (info.bound) {
         return row(info.label, '已绑定 · ' + esc(info.name || ''), '<button class="ghost" data-unbind="' + key + '" type="button">解绑</button>');
       }
-      if (tokenMode) {
-        return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
-      }
-      if (!info.ready) {
-        const canConfig = me2.role === 'admin' || info.adminCanConfigure;
-        const stateText = info.local ? '本机地址不能作为微信回调' : (info.inWechat && !info.mpReady ? '缺公众号网页授权配置' : '尚未配置');
-        return row(info.label, stateText, canConfig
-          ? '<button data-wx-guide type="button">去配置</button>'
-          : '<button class="ghost" disabled type="button">未开通</button>');
-      }
-      return row(info.label, '未绑定', '<button data-bind-oauth="' + key + '" type="button">去授权</button>');
+      return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
     }).join('');
 
-    const wxInfo = (links.providers || {}).wechat || {};
-    const adminCfg = me2.role === 'admin'
-      ? '<div class="acct-cfg" id="acctCfg">' +
-          '<p class="cfg-tip">Gitee / GitHub 走<b>用户自备令牌直读</b>，站内不用配任何密钥。微信网页授权需要公网可访问的 HTTPS 回调；' +
-          '当前回调地址：<br><b>' + esc(location.origin + '/api/oauth/wechat/callback') + '</b>' +
-          (wxInfo.local ? '<br><span style="color:#ffd98a">当前是 APK/本机地址，微信不会允许该回调；请在公网站点配置，或接入微信移动应用 SDK。</span>' : '') +
-          '</p>' +
-          '<button class="mini" id="openWxGuide" type="button">配置微信 AppID / AppSecret</button>' +
-        '</div>'
-      : '';
+    const adminCfg = me2.role === 'admin' ? smsAdminHTML(links.sms || {}) : '';
 
     const passwordRow = row(
       '登录密码',
@@ -2575,19 +3037,10 @@
 
     const bindOauthBtns = card.querySelectorAll('[data-bind-oauth]');
     bindOauthBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const p = btn.dataset.bindOauth;
-        if (p === 'wechat') return openWechatQr(true);
-        openTokenLogin(p, 'bind');
-      });
+      btn.addEventListener('click', () => openTokenLogin(btn.dataset.bindOauth, 'bind'));
     });
 
-    const wxGuideInfo = (me && me.links && me.links.providers && me.links.providers.wechat) || {};
-    card.querySelectorAll('[data-wx-guide]').forEach((btn) => {
-      btn.addEventListener('click', () => openWechatGuide(wxGuideInfo, true));
-    });
-    const openWxGuide = card.querySelector('#openWxGuide');
-    if (openWxGuide) openWxGuide.addEventListener('click', () => openWechatGuide(wxGuideInfo, true));
+    bindSmsConfig(card);
 
     const bindPhoneBtn = card.querySelector('[data-bind-phone]');
     if (bindPhoneBtn) {
@@ -2603,6 +3056,51 @@
     bindPasswordSecurityCard();
     bindSmtpCard();
 
+  }
+
+  function bindSmsConfig(card) {
+    const root = card.querySelector('#smsCfg');
+    if (!root) return;
+    const provider = root.querySelector('#smsProvider');
+    const msg = root.querySelector('#smsCfgMsg');
+    const panels = () => {
+      const p = provider.value;
+      root.querySelectorAll('[data-sms-panel]').forEach((el) => {
+        el.classList.toggle('hidden', el.dataset.smsPanel !== p);
+      });
+    };
+    provider.addEventListener('change', panels);
+    panels();
+    root.querySelector('#saveSmsCfg').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      msg.style.color = '#8b98b7';
+      msg.textContent = '保存中…';
+      const body = {
+        provider: provider.value,
+        signName: root.querySelector('#smsSignName').value.trim(),
+        codeParam: root.querySelector('#smsCodeParam').value.trim(),
+        webhookUrl: root.querySelector('#smsWebhookUrl').value.trim(),
+        webhookToken: root.querySelector('#smsWebhookToken').value.trim(),
+        aliyunKeyId: root.querySelector('#smsAliKeyId').value.trim(),
+        aliyunKeySecret: root.querySelector('#smsAliKeySecret').value.trim(),
+        aliyunSignName: root.querySelector('#smsAliSign').value.trim(),
+        aliyunTemplateCode: root.querySelector('#smsAliTpl').value.trim()
+      };
+      try {
+        const d = await api('/api/admin/sms', { method: 'POST', body });
+        msg.style.color = d.sms.ready ? '#3ddc97' : '#ffd98a';
+        msg.textContent = d.sms.ready ? '已保存，短信通道可用。' : '已保存，但必填参数还不完整。';
+        root.querySelector('#smsWebhookUrl').value = '';
+        root.querySelector('#smsWebhookToken').value = '';
+        root.querySelector('#smsAliKeySecret').value = '';
+      } catch (err) {
+        msg.style.color = '#ff8fa4';
+        msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   function bindPasswordSecurityCard() {
@@ -3063,16 +3561,24 @@
       document.body.appendChild(mask);
       mask.addEventListener('click', (e) => { if (e.target === mask || e.target.id === 'bpCancel') mask.remove(); });
       $('bpSend').addEventListener('click', async () => {
+        const btn = $('bpSend');
         const phone = $('bpPhone').value.replace(/\D/g, '');
         if (!/^1[3-9]\d{9}$/.test(phone)) return ($('bpTip').textContent = '手机号要 11 位');
-        $('bpSend').disabled = true;
+        btn.disabled = true;
+        btn.textContent = '发送中…';
         try {
           const d = await api('/api/account/phone/code', { method: 'POST', body: { phone } });
           $('bpTip').textContent = d.message || '短信已发送';
+          let left = 60;
+          const timer = setInterval(() => {
+            left -= 1;
+            btn.textContent = left > 0 ? left + 's' : '重新发送';
+            if (left <= 0) { clearInterval(timer); btn.disabled = false; }
+          }, 1000);
         } catch (err) {
           $('bpTip').textContent = err.message;
-        } finally {
-          setTimeout(() => { $('bpSend').disabled = false; }, 4000);
+          btn.disabled = false;
+          btn.textContent = '获取验证码';
         }
       });
       $('bpOk').addEventListener('click', async () => {
@@ -3102,7 +3608,11 @@
         '<div class="profile">' +
           '<div class="big-avatar">' + esc(firstChar(me.user.username)) + '</div>' +
           '<div class="name"><h3>' + esc(me.user.username) + (me.user.role === 'admin' ? ' <span style="font-size:11px;color:#ffcc66">管理员</span>' : '') + '</h3>' +
-            '<span>加入于 ' + fmtDate(me.user.createdAt) + '</span></div>' +
+            '<span>加入于 ' + fmtDate(me.user.createdAt) + '</span>' +
+            '<div class="profile-actions">' +
+              '<button class="mini" id="myQrBtn" type="button">我的二维码 / ID</button>' +
+              '<button class="mini" id="scanProfileBtn" type="button">扫一扫</button>' +
+            '</div></div>' +
           '<div class="stats">' +
             '<div class="stat"><b>' + me.gameCount + '</b><span>我的作品</span></div>' +
             '<div class="stat" id="statFav"><b>—</b><span>我的收藏</span></div>' +
@@ -3136,6 +3646,10 @@
       bindRedeem();
       bindAccountCard(me);
       bindScanCard();
+      const myQrBtn = page.querySelector('#myQrBtn');
+      if (myQrBtn) myQrBtn.addEventListener('click', openMyQr);
+      const scanProfileBtn = page.querySelector('#scanProfileBtn');
+      if (scanProfileBtn) scanProfileBtn.addEventListener('click', openScanner);
       const box = $('meBox');
       if (tab === 'favs') {
         const data = await api('/api/games?favorites=1&pageSize=48');
@@ -5162,6 +5676,7 @@
     state.unread = me.unread || 0;
     renderTop();
     startPresence();
+    if (await handleQrHashAfterLogin()) return;
     if (!location.hash || location.hash === '#' || location.hash === '#/') location.hash = '#/home';
     else route();
   }

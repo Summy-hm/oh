@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 27：按用户明确要求发布 v3.4.1，完善微信网站应用/公众号配置引导。
+        // versionCode 28：v3.4.2 移除微信入口，新增短信后台配置、一次性用户二维码/扫一扫/扫码登录。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 27
-        versionName "3.4.1"
+        versionCode 28
+        versionName "3.4.2"
 
         ndk {
             abiFilters 'arm64-v8a'
