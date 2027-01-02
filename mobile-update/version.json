@@ -1,7 +1,7 @@
 {
-  "version": "3.4.9",
+  "version": "3.5.2",
   "package": "gamehub-package.json",
-  "sha256": "0c50c658fe14af441d9270c5c87714f1ded98a572ab11f321a889318d3f83be9",
-  "notes": "v3.4.9：修复覆盖安装/热更后旧版本 Pages 文件与记录未迁移的问题；本机回环打开时显示 Token 配置入口和 GitHub Token 获取指引；旧版本地 Token 配置自动加密迁移。",
-  "publishedAt": "2027-01-02T04:59:59Z"
+  "sha256": "9e9ff20e9fb92b912899d89e659e14aa603ddfeeff79f078fccd5e3e8efac2ca",
+  "notes": "v3.5.2：新增长期 Hub 免令牌输入配对、每台设备独立 Token、所有者批准/拒绝/吊销设备；APK 与 EXE 双向同步作品、待审队列、用户审核数据和文件。",
+  "publishedAt": "2027-01-02T06:11:08Z"
 }

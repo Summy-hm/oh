@@ -1163,6 +1163,8 @@ function readBody(req, limit = 1024 * 512) {
  * v1 同步新增和修改；文件/文档删除墓碑将在后续版本补齐，避免误删覆盖。
  */
 const SYNC_CONFIG_FILE = path.join(DATA_DIR, 'sync.json');
+const SYNC_DEVICE_FILE = path.join(DATA_DIR, 'sync-devices.json');
+const SYNC_PAIR_FILE = path.join(DATA_DIR, 'sync-pair-tickets.json');
 const SYNC_COLLECTIONS = ['users', 'games', 'pages', 'orgs', 'pulls', 'reports', 'regCodes'];
 const SYNC_FILE_DIRS = ['uploads', 'files', 'blob', 'pages'];
 const SYNC_INTERVAL_MS = 30000;
@@ -1188,20 +1190,32 @@ function syncHash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+const RAILWAY_DEFAULT_SYNC_HUB = 'https://web-production-db9eb1c8.up.railway.app';
+// Railway 持久卷挂载在 /data；Hub 模式只对外提供同步 API，不把自己当成另一个客户端回环推送。
+const HUB_SERVER_MODE = process.env.GAMEHUB_HUB_MODE === '1' ||
+  process.env.GAMEHUB_ROLE === 'hub' ||
+  process.env.DATA_DIR === '/data';
 const DEFAULT_SYNC_HUB = process.env.GAMEHUB_SYNC_URL ||
-  process.env.PUBLIC_BASE_URL ||
-  process.env.GAMEHUB_PUBLIC_URL ||
-  '';
-const DEFAULT_SYNC_TOKEN = process.env.GAMEHUB_SYNC_TOKEN ||
-  'ghsync_b10eada9b3f43454dda786';
+  (!HUB_SERVER_MODE ? RAILWAY_DEFAULT_SYNC_HUB :
+    (process.env.PUBLIC_BASE_URL || process.env.GAMEHUB_PUBLIC_URL || ''));
+const DEFAULT_SYNC_TOKEN = process.env.GAMEHUB_SYNC_TOKEN || '';
 
 function defaultSyncConfig() {
+  const nodeId = 'node-' + crypto.randomBytes(6).toString('hex');
+  const platformName = /android/i.test(process.env.GAMEHUB_PLATFORM || '') ? 'Android' :
+    process.platform === 'win32' ? 'Windows' : 'Node';
   return {
-    // v3.4.7：帽子云 Hub 暂时下线期间默认不做外网同步重试；需要多端同步时显式设置 GAMEHUB_SYNC_ENABLED=1。
-    enabled: process.env.GAMEHUB_SYNC_ENABLED === '1',
+    // 配对成功并取得本设备 Token 后默认开启；未配对时不向公网 Hub 发请求。
+    enabled: false,
     hubUrl: DEFAULT_SYNC_HUB,
-    token: DEFAULT_SYNC_TOKEN,
-    nodeId: 'node-' + crypto.randomBytes(6).toString('hex'),
+    token: '',
+    deviceToken: '',
+    deviceId: '',
+    deviceName: platformName + '-' + nodeId.slice(-4),
+    role: '',
+    pairedAt: '',
+    pairing: null,
+    nodeId,
     intervalSec: 30
   };
 }
@@ -1215,25 +1229,30 @@ function syncConfig() {
       saved = JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf8'));
     }
   } catch (e) {}
-  // v3.4.6 起同步面板改为零配置：Hub 与共享令牌由版本统一兜底，
-  // 只保留每个节点自己的 nodeId，避免各端保存了不同 token 导致 401。
-  const cfg = Object.assign({}, defaults, saved, {
-    enabled: defaults.enabled,
-    hubUrl: defaults.hubUrl,
-    token: defaults.token,
-    intervalSec: defaults.intervalSec
-  });
+  const cfg = Object.assign({}, defaults, saved);
   if (!cfg.nodeId) cfg.nodeId = defaults.nodeId;
+  if (!cfg.deviceName) cfg.deviceName = defaults.deviceName;
+  if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
+  else if (!cfg.hubUrl) cfg.hubUrl = DEFAULT_SYNC_HUB;
+  if (process.env.GAMEHUB_SYNC_TOKEN) cfg.token = process.env.GAMEHUB_SYNC_TOKEN;
+  // 设备独立 Token 优先于旧版全员共享 Token。
+  if (cfg.deviceToken) cfg.token = cfg.deviceToken;
+  const forcedEnabled = process.env.GAMEHUB_SYNC_ENABLED;
+  if (forcedEnabled === '1') cfg.enabled = true;
+  else if (forcedEnabled === '0') cfg.enabled = false;
+  else if (cfg.deviceToken && cfg.enabled === undefined) cfg.enabled = true;
+  if (HUB_SERVER_MODE) cfg.enabled = false;
+  cfg.intervalSec = Number(cfg.intervalSec) || 30;
   syncConfigCache = cfg;
   return cfg;
 }
 
 function saveSyncConfig(next) {
   const cfg = Object.assign(syncConfig(), next || {});
-  cfg.enabled = defaultSyncConfig().enabled;
-  cfg.hubUrl = DEFAULT_SYNC_HUB;
-  cfg.token = DEFAULT_SYNC_TOKEN;
-  cfg.intervalSec = 30;
+  if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
+  if (process.env.GAMEHUB_SYNC_TOKEN) cfg.token = process.env.GAMEHUB_SYNC_TOKEN;
+  if (cfg.deviceToken) cfg.token = cfg.deviceToken;
+  if (HUB_SERVER_MODE) cfg.enabled = false;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(SYNC_CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
   try { fs.chmodSync(SYNC_CONFIG_FILE, 0o600); } catch (e) {}
@@ -1243,17 +1262,18 @@ function saveSyncConfig(next) {
 
 function publicSyncConfig() {
   const cfg = syncConfig();
-  if (!cfg.token) {
-    cfg.token = 'ghsync_' + crypto.randomBytes(24).toString('hex');
-    saveSyncConfig({ token: cfg.token });
-  }
   return {
     enabled: !!cfg.enabled,
     hubUrl: cfg.hubUrl,
     nodeId: cfg.nodeId,
     intervalSec: cfg.intervalSec,
-    tokenConfigured: true,
-    token: cfg.token,
+    hubMode: HUB_SERVER_MODE,
+    paired: !!(cfg.deviceToken || cfg.token),
+    authMode: cfg.deviceToken ? 'device' : (cfg.token ? 'shared' : 'none'),
+    deviceId: cfg.deviceId || '',
+    deviceName: cfg.deviceName || '',
+    role: cfg.role || '',
+    pairing: cfg.pairing || null,
     status: syncStatus
   };
 }
@@ -1434,15 +1454,241 @@ function listSyncFiles() {
   return out;
 }
 
-function syncAuthorized(req) {
+let syncDeviceCache = null;
+let pairTicketCache = null;
+
+function readSyncJson(file, fallback) {
+  try {
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {}
+  return fallback;
+}
+
+function writeSyncJson(file, value) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+}
+
+function syncDeviceStore() {
+  if (!syncDeviceCache) {
+    const data = readSyncJson(SYNC_DEVICE_FILE, { devices: [] });
+    syncDeviceCache = { devices: Array.isArray(data.devices) ? data.devices : [] };
+  }
+  return syncDeviceCache;
+}
+
+function saveSyncDevices() {
+  writeSyncJson(SYNC_DEVICE_FILE, syncDeviceStore());
+}
+
+function pairTicketStore() {
+  if (!pairTicketCache) {
+    const data = readSyncJson(SYNC_PAIR_FILE, { tickets: [] });
+    pairTicketCache = { tickets: Array.isArray(data.tickets) ? data.tickets : [] };
+  }
+  const nowMs = Date.now();
+  pairTicketCache.tickets = pairTicketCache.tickets.filter((t) => !t.expiresAt || t.expiresAt > nowMs - 24 * 3600e3);
+  return pairTicketCache;
+}
+
+function savePairTickets() {
+  writeSyncJson(SYNC_PAIR_FILE, pairTicketStore());
+}
+
+function newDeviceToken() {
+  return 'ghd_' + crypto.randomBytes(32).toString('hex');
+}
+
+function newPairSecret() {
+  return crypto.randomBytes(24).toString('hex');
+}
+
+function publicSyncDevice(d) {
+  return {
+    id: d.id,
+    name: d.name || '未命名设备',
+    platform: d.platform || '',
+    nodeId: d.nodeId || '',
+    role: d.role || 'device',
+    status: d.status || 'pending',
+    createdAt: d.createdAt || 0,
+    approvedAt: d.approvedAt || 0,
+    lastSeenAt: d.lastSeenAt || 0
+  };
+}
+
+function findSyncDeviceByToken(token) {
+  if (!token || !String(token).startsWith('ghd_')) return null;
+  const hash = syncHash(token);
+  return syncDeviceStore().devices.find((d) => d.status === 'active' && d.tokenHash === hash) || null;
+}
+
+function createOwnerDevice(info) {
+  const nowMs = Date.now();
+  const token = newDeviceToken();
+  const device = {
+    id: 'dev_' + crypto.randomBytes(10).toString('hex'),
+    name: String((info && info.deviceName) || '主设备').slice(0, 80),
+    platform: String((info && info.platform) || '').slice(0, 40),
+    nodeId: String((info && info.nodeId) || '').slice(0, 80),
+    role: 'owner',
+    status: 'active',
+    tokenHash: syncHash(token),
+    createdAt: nowMs,
+    approvedAt: nowMs,
+    lastSeenAt: nowMs
+  };
+  syncDeviceStore().devices.push(device);
+  saveSyncDevices();
+  return { device, token };
+}
+
+function createPairRequest(info) {
+  const store = syncDeviceStore();
+  const tickets = pairTicketStore();
+  const nowMs = Date.now();
+  const device = {
+    id: 'dev_' + crypto.randomBytes(10).toString('hex'),
+    name: String((info && info.deviceName) || '新设备').slice(0, 80),
+    platform: String((info && info.platform) || '').slice(0, 40),
+    nodeId: String((info && info.nodeId) || '').slice(0, 80),
+    role: 'device',
+    status: 'pending',
+    tokenHash: '',
+    createdAt: nowMs,
+    approvedAt: 0,
+    lastSeenAt: 0
+  };
+  const pollSecret = newPairSecret();
+  const ticket = {
+    id: 'pair_' + crypto.randomBytes(12).toString('hex'),
+    deviceId: device.id,
+    pollHash: syncHash(pollSecret),
+    status: 'pending',
+    createdAt: nowMs,
+    expiresAt: nowMs + 10 * 60e3,
+    issuedToken: ''
+  };
+  store.devices.push(device);
+  tickets.tickets.push(ticket);
+  saveSyncDevices();
+  savePairTickets();
+  return { device, ticket: ticket.id, pollSecret, expiresAt: ticket.expiresAt };
+}
+
+function getValidPairTicket(ticketId, pollSecret) {
+  const ticket = pairTicketStore().tickets.find((t) => t.id === ticketId);
+  if (!ticket) throw new Error('配对请求不存在');
+  if (ticket.expiresAt < Date.now()) {
+    ticket.status = 'expired';
+    savePairTickets();
+    throw new Error('配对码已过期，请在新设备上重新发起');
+  }
+  if (pollSecret) {
+    const a = Buffer.from(syncHash(pollSecret));
+    const b = Buffer.from(ticket.pollHash || '');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) throw new Error('配对凭据无效');
+  }
+  return ticket;
+}
+
+function approvePairRequest(ticketId, deviceId) {
+  const tickets = pairTicketStore();
+  const ticket = ticketId ?
+    tickets.tickets.find((t) => t.id === ticketId) :
+    tickets.tickets.find((t) => t.deviceId === deviceId && t.status === 'pending');
+  if (!ticket) throw new Error('没有待批准的配对请求');
+  if (ticket.expiresAt < Date.now()) {
+    ticket.status = 'expired';
+    savePairTickets();
+    throw new Error('配对请求已过期');
+  }
+  const device = syncDeviceStore().devices.find((d) => d.id === ticket.deviceId);
+  if (!device) throw new Error('设备记录不存在');
+  const token = newDeviceToken();
+  const nowMs = Date.now();
+  device.status = 'active';
+  device.role = 'device';
+  device.tokenHash = syncHash(token);
+  device.approvedAt = nowMs;
+  device.lastSeenAt = nowMs;
+  ticket.status = 'approved';
+  ticket.approvedAt = nowMs;
+  ticket.issuedToken = token;
+  saveSyncDevices();
+  savePairTickets();
+  return { ticketId: ticket.id, device: publicSyncDevice(device) };
+}
+
+function denyPairRequest(ticketId, deviceId) {
+  const tickets = pairTicketStore();
+  const ticket = ticketId ?
+    tickets.tickets.find((t) => t.id === ticketId) :
+    tickets.tickets.find((t) => t.deviceId === deviceId && t.status === 'pending');
+  if (!ticket) throw new Error('没有待处理的配对请求');
+  ticket.status = 'denied';
+  ticket.issuedToken = '';
+  const device = syncDeviceStore().devices.find((d) => d.id === ticket.deviceId);
+  if (device && device.status === 'pending') device.status = 'denied';
+  saveSyncDevices();
+  savePairTickets();
+  return { ok: true };
+}
+
+function pollPairRequest(ticketId, pollSecret) {
+  const ticket = getValidPairTicket(ticketId, pollSecret);
+  const device = syncDeviceStore().devices.find((d) => d.id === ticket.deviceId);
+  if (!device) throw new Error('设备记录不存在');
+  if (ticket.status === 'approved' && ticket.issuedToken) {
+    return {
+      status: 'approved',
+      deviceToken: ticket.issuedToken,
+      deviceId: device.id,
+      role: device.role || 'device',
+      device: publicSyncDevice(device)
+    };
+  }
+  return { status: ticket.status, device: publicSyncDevice(device), expiresAt: ticket.expiresAt };
+}
+
+function revokeSyncDevice(deviceId) {
+  const store = syncDeviceStore();
+  const device = store.devices.find((d) => d.id === deviceId);
+  if (!device) throw new Error('设备不存在');
+  if (device.role === 'owner') throw new Error('所有者设备不能被吊销');
+  device.status = 'revoked';
+  device.tokenHash = '';
+  saveSyncDevices();
+  return publicSyncDevice(device);
+}
+
+function touchSyncDevice(device) {
+  if (!device) return;
+  const nowMs = Date.now();
+  if (nowMs - Number(device.lastSeenAt || 0) > 60e3) {
+    device.lastSeenAt = nowMs;
+    try { saveSyncDevices(); } catch (e) {}
+  }
+}
+
+function syncPrincipal(req) {
   const cfg = syncConfig();
-  if (!cfg.token) return false;
   const header = String(req.headers.authorization || '');
   const presented = header.replace(/^Bearer\s+/i, '').trim();
-  if (!presented) return false;
-  const a = Buffer.from(presented);
-  const b = Buffer.from(cfg.token);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!presented) return null;
+  if (cfg.token) {
+    const a = Buffer.from(presented);
+    const b = Buffer.from(cfg.token);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) return { type: 'shared' };
+  }
+  const device = findSyncDeviceByToken(presented);
+  if (device) return { type: 'device', device };
+  return null;
+}
+
+function syncAuthorized(req) {
+  return !!syncPrincipal(req);
 }
 
 function syncHttp(method, urlText, token, payload, rawBuffer) {
@@ -1450,7 +1696,8 @@ function syncHttp(method, urlText, token, payload, rawBuffer) {
     let url;
     try { url = new URL(urlText); } catch (e) { return reject(new Error('同步地址不正确')); }
     const lib = url.protocol === 'https:' ? https : http;
-    const headers = { Accept: 'application/json', Authorization: 'Bearer ' + token };
+    const headers = { Accept: 'application/json' };
+    if (token) headers.Authorization = 'Bearer ' + token;
     let data = null;
     if (rawBuffer) {
       data = rawBuffer;
@@ -1533,7 +1780,7 @@ async function runSync(manual) {
   if (syncBusy) return { ok: true, skipped: true, message: '同步正在进行' };
   const cfg = syncConfig();
   if (!cfg.hubUrl || !cfg.token) {
-    const message = '请先填写 Hub 地址和同步令牌';
+    const message = '请先完成设备配对';
     syncStatus.lastError = message;
     if (manual) throw new Error(message);
     return { ok: false, message };
@@ -2847,33 +3094,184 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, sms: smsAdminView() });
   }
 
-  /* ---------------- 多端 data 同步 ---------------- */
-  if (pathname === '/api/admin/sync' && method === 'GET') {
-    const viewer = getSessionUser(req);
-    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+  /* ---------------- 多端 data 同步：本机配对代理 ---------------- */
+  const syncViewer = getSessionUser(req);
+  const syncLocal = isDirectLoopbackRequest(req);
+  const canManageSync = syncLocal || (syncViewer && syncViewer.role === 'admin');
+  const localDeviceRevokeMatch = pathname.match(/^\/api\/admin\/sync\/devices\/([^/]+)\/revoke$/);
+
+  if (pathname === '/api/admin/sync/pair/start' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const body = await readBody(req, 64 * 1024);
+    const cfg = syncConfig();
+    if (!cfg.hubUrl) return sendJSON(res, 400, { ok: false, message: '未配置同步 Hub 地址' });
+    if (cfg.deviceToken && !body.force) {
+      return sendJSON(res, 409, { ok: false, message: '本机已经配对；如需重新申请请先解除本机配对' });
+    }
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const resp = await syncHttp('POST', base + '/api/sync/v1/pair/start', null, {
+      nodeId: cfg.nodeId,
+      deviceName: String(body.deviceName || cfg.deviceName || '').slice(0, 80),
+      platform: String(body.platform || (/android/i.test(process.env.GAMEHUB_PLATFORM || '') ? 'Android' : process.platform)).slice(0, 40)
+    });
+    if (resp.status < 200 || resp.status >= 300 || !resp.json || !resp.json.ok) {
+      return sendJSON(res, 502, { ok: false, message: (resp.json && resp.json.message) || ('发起配对失败 HTTP ' + resp.status) });
+    }
+    const data = resp.json;
+    if (data.deviceToken) {
+      saveSyncConfig({
+        deviceToken: data.deviceToken,
+        deviceId: data.deviceId || '',
+        role: data.role || 'owner',
+        pairedAt: new Date().toISOString(),
+        pairing: null,
+        enabled: true
+      });
+      setTimeout(() => { runSync(false).catch(() => {}); }, 400);
+    } else if (data.ticket && data.pollSecret) {
+      saveSyncConfig({
+        pairing: {
+          ticket: data.ticket,
+          pollSecret: data.pollSecret,
+          startedAt: Date.now(),
+          expiresAt: data.expiresAt || Date.now() + 10 * 60e3
+        }
+      });
+    }
+    return sendJSON(res, 200, { ok: true, sync: publicSyncConfig(), pair: data });
+  }
+
+  if (pathname === '/api/admin/sync/pair/poll' && method === 'GET') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const cfg = syncConfig();
+    if (!cfg.pairing || !cfg.pairing.ticket) {
+      return sendJSON(res, 400, { ok: false, message: '当前没有等待批准的配对请求' });
+    }
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const qs = '?ticket=' + encodeURIComponent(cfg.pairing.ticket) + '&poll=' + encodeURIComponent(cfg.pairing.pollSecret);
+    const resp = await syncHttp('GET', base + '/api/sync/v1/pair/status' + qs);
+    if (resp.status < 200 || resp.status >= 300 || !resp.json || !resp.json.ok) {
+      return sendJSON(res, 502, { ok: false, message: (resp.json && resp.json.message) || ('查询配对状态失败 HTTP ' + resp.status) });
+    }
+    const data = resp.json;
+    if (data.status === 'approved' && data.deviceToken) {
+      saveSyncConfig({
+        deviceToken: data.deviceToken,
+        deviceId: data.deviceId || '',
+        role: data.role || 'device',
+        pairedAt: new Date().toISOString(),
+        pairing: null,
+        enabled: true
+      });
+      setTimeout(() => { runSync(false).catch(() => {}); }, 400);
+    } else if (data.status === 'denied' || data.status === 'expired') {
+      saveSyncConfig({ pairing: null });
+    }
+    return sendJSON(res, 200, { ok: true, pair: data, sync: publicSyncConfig() });
+  }
+
+  if (pathname === '/api/admin/sync/pair/cancel' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    saveSyncConfig({ pairing: null });
     return sendJSON(res, 200, { ok: true, sync: publicSyncConfig() });
   }
 
+  if (pathname === '/api/admin/sync/pair/leave' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    saveSyncConfig({
+      deviceToken: '',
+      deviceId: '',
+      role: '',
+      pairedAt: '',
+      pairing: null,
+      enabled: false
+    });
+    return sendJSON(res, 200, { ok: true, sync: publicSyncConfig() });
+  }
+
+  if (pathname === '/api/admin/sync/pair/approve' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const cfg = syncConfig();
+    if (!cfg.deviceToken) return sendJSON(res, 409, { ok: false, message: '本机尚未配对，不能批准新设备' });
+    const body = await readBody(req, 64 * 1024);
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const resp = await syncHttp('POST', base + '/api/sync/v1/pair/approve', cfg.deviceToken, {
+      ticket: body.ticket || '',
+      deviceId: body.deviceId || ''
+    });
+    if (resp.status < 200 || resp.status >= 300 || !resp.json || !resp.json.ok) {
+      return sendJSON(res, 502, { ok: false, message: (resp.json && resp.json.message) || ('批准失败 HTTP ' + resp.status) });
+    }
+    return sendJSON(res, 200, { ok: true, device: resp.json.device });
+  }
+
+  if (pathname === '/api/admin/sync/pair/deny' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const cfg = syncConfig();
+    if (!cfg.deviceToken) return sendJSON(res, 409, { ok: false, message: '本机尚未配对' });
+    const body = await readBody(req, 64 * 1024);
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const resp = await syncHttp('POST', base + '/api/sync/v1/pair/deny', cfg.deviceToken, {
+      ticket: body.ticket || '',
+      deviceId: body.deviceId || ''
+    });
+    if (resp.status < 200 || resp.status >= 300 || !resp.json || !resp.json.ok) {
+      return sendJSON(res, 502, { ok: false, message: (resp.json && resp.json.message) || ('操作失败 HTTP ' + resp.status) });
+    }
+    return sendJSON(res, 200, { ok: true });
+  }
+
+  if (localDeviceRevokeMatch && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const cfg = syncConfig();
+    if (!cfg.deviceToken) return sendJSON(res, 409, { ok: false, message: '本机尚未配对' });
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const resp = await syncHttp('POST', base + '/api/sync/v1/devices/' + encodeURIComponent(localDeviceRevokeMatch[1]) + '/revoke', cfg.deviceToken, {});
+    if (resp.status < 200 || resp.status >= 300 || !resp.json || !resp.json.ok) {
+      return sendJSON(res, 502, { ok: false, message: (resp.json && resp.json.message) || ('吊销失败 HTTP ' + resp.status) });
+    }
+    return sendJSON(res, 200, { ok: true, device: resp.json.device });
+  }
+
+  if (pathname === '/api/admin/sync/run' && method === 'POST') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    try {
+      const run = await runSync(true);
+      return sendJSON(res, 200, { ok: true, run, sync: publicSyncConfig() });
+    } catch (e) {
+      return sendJSON(res, 502, { ok: false, message: e.message, sync: publicSyncConfig() });
+    }
+  }
+
+  if (pathname === '/api/admin/sync' && method === 'GET') {
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const cfg = syncConfig();
+    let devices = [];
+    let devicesError = '';
+    if (cfg.deviceToken && cfg.hubUrl && cfg.role === 'owner') {
+      try {
+        const base = cfg.hubUrl.replace(/\/+$/, '');
+        const resp = await syncHttp('GET', base + '/api/sync/v1/devices', cfg.deviceToken);
+        if (resp.status === 200 && resp.json && resp.json.ok) devices = resp.json.devices || [];
+        else devicesError = (resp.json && resp.json.message) || ('HTTP ' + resp.status);
+      } catch (e) { devicesError = e.message; }
+    }
+    return sendJSON(res, 200, { ok: true, sync: publicSyncConfig(), devices, devicesError });
+  }
+
   if (pathname === '/api/admin/sync' && method === 'POST') {
-    const viewer = getSessionUser(req);
-    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    if (!canManageSync) return sendJSON(res, 403, { ok: false, message: '没有权限' });
     const body = await readBody(req, 64 * 1024);
     const prev = syncConfig();
     const hubUrl = String(body.hubUrl == null ? prev.hubUrl : body.hubUrl).trim().replace(/\/+$/, '');
-    const token = String(body.token == null ? '' : body.token).trim() || prev.token;
     if (hubUrl && !/^https?:\/\/[^\s]+$/i.test(hubUrl)) {
       return sendJSON(res, 400, { ok: false, message: 'Hub 地址需以 http:// 或 https:// 开头' });
     }
     const enabled = body.enabled === undefined ? prev.enabled : !!body.enabled;
-    if (enabled && (!hubUrl || !token)) {
-      return sendJSON(res, 400, { ok: false, message: '启用同步前必须填写 Hub 地址和同步令牌' });
+    if (enabled && !prev.deviceToken && !prev.token) {
+      return sendJSON(res, 400, { ok: false, message: '请先完成设备配对' });
     }
-    saveSyncConfig({
-      enabled,
-      hubUrl,
-      token,
-      intervalSec: Number(body.intervalSec) || prev.intervalSec
-    });
+    saveSyncConfig({ enabled, hubUrl, intervalSec: Number(body.intervalSec) || prev.intervalSec });
     let run = null;
     if (body.syncNow) {
       try { run = await runSync(true); }
@@ -2882,13 +3280,112 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true, sync: publicSyncConfig(), run });
   }
 
+  /* ---------------- Hub：一次性配对与设备 Token ---------------- */
+  if (pathname === '/api/sync/v1/pair/start' && method === 'POST') {
+    if (!hit('sync-pair-start:' + clientIP(req), 20, 3600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '配对请求过于频繁，请稍后再试' });
+    }
+    const body = await readBody(req, 64 * 1024);
+    const info = {
+      deviceName: body.deviceName || '',
+      platform: body.platform || '',
+      nodeId: body.nodeId || ''
+    };
+    const hasOwner = syncDeviceStore().devices.some((d) => d.role === 'owner' && d.status === 'active');
+    if (!hasOwner) {
+      const created = createOwnerDevice(info);
+      return sendJSON(res, 200, {
+        ok: true,
+        mode: 'owner',
+        status: 'active',
+        deviceToken: created.token,
+        deviceId: created.device.id,
+        role: 'owner',
+        device: publicSyncDevice(created.device)
+      });
+    }
+    const created = createPairRequest(info);
+    return sendJSON(res, 200, {
+      ok: true,
+      mode: 'approval',
+      status: 'pending',
+      ticket: created.ticket,
+      pollSecret: created.pollSecret,
+      expiresAt: created.expiresAt,
+      device: publicSyncDevice(created.device)
+    });
+  }
+
+  if (pathname === '/api/sync/v1/pair/status' && method === 'GET') {
+    try {
+      const result = pollPairRequest(qp.get('ticket'), qp.get('poll'));
+      return sendJSON(res, 200, Object.assign({ ok: true }, result));
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message });
+    }
+  }
+
+  if (pathname === '/api/sync/v1/pair/approve' && method === 'POST') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '只有所有者设备可以批准新设备' });
+    }
+    if (principal.device) touchSyncDevice(principal.device);
+    const body = await readBody(req, 64 * 1024);
+    try {
+      const result = approvePairRequest(body.ticket, body.deviceId);
+      return sendJSON(res, 200, { ok: true, device: result.device });
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message });
+    }
+  }
+
+  if (pathname === '/api/sync/v1/pair/deny' && method === 'POST') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '只有所有者设备可以拒绝配对' });
+    }
+    const body = await readBody(req, 64 * 1024);
+    try {
+      denyPairRequest(body.ticket, body.deviceId);
+      return sendJSON(res, 200, { ok: true });
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message });
+    }
+  }
+
+  if (pathname === '/api/sync/v1/devices' && method === 'GET') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '只有所有者设备可以查看设备列表' });
+    }
+    if (principal.device) touchSyncDevice(principal.device);
+    return sendJSON(res, 200, { ok: true, devices: syncDeviceStore().devices.map(publicSyncDevice) });
+  }
+
+  const hubDeviceRevokeMatch = pathname.match(/^\/api\/sync\/v1\/devices\/([^/]+)\/revoke$/);
+  if (hubDeviceRevokeMatch && method === 'POST') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '只有所有者设备可以吊销设备' });
+    }
+    try {
+      const device = revokeSyncDevice(hubDeviceRevokeMatch[1]);
+      return sendJSON(res, 200, { ok: true, device });
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message });
+    }
+  }
+
   if (pathname === '/api/sync/v1/snapshot' && method === 'GET') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncPrincipalHit = syncPrincipal(req);
+    if (!syncPrincipalHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' });
+    if (syncPrincipalHit.device) touchSyncDevice(syncPrincipalHit.device);
     return sendJSON(res, 200, { ok: true, snapshot: syncSnapshot() });
   }
 
   if (pathname === '/api/sync/v1/snapshot' && method === 'POST') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncAuthHit = syncPrincipal(req); if (!syncAuthHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' }); if (syncAuthHit.device) touchSyncDevice(syncAuthHit.device);
     const body = await readBody(req, 256 * 1024 * 1024);
     try {
       const result = mergeSyncSnapshot(body.snapshot);
@@ -2899,12 +3396,12 @@ async function handleApi(req, res, pathname) {
   }
 
   if (pathname === '/api/sync/v1/files/manifest' && method === 'GET') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncAuthHit = syncPrincipal(req); if (!syncAuthHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' }); if (syncAuthHit.device) touchSyncDevice(syncAuthHit.device);
     return sendJSON(res, 200, { ok: true, files: listSyncFiles() });
   }
 
   if (pathname === '/api/sync/v1/files/manifest' && method === 'POST') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncAuthHit = syncPrincipal(req); if (!syncAuthHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' }); if (syncAuthHit.device) touchSyncDevice(syncAuthHit.device);
     const body = await readBody(req, 64 * 1024 * 1024);
     const local = new Map(listSyncFiles().map((f) => [f.path, f]));
     const missing = [];
@@ -2920,7 +3417,7 @@ async function handleApi(req, res, pathname) {
   }
 
   if (pathname === '/api/sync/v1/file' && method === 'GET') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncAuthHit = syncPrincipal(req); if (!syncAuthHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' }); if (syncAuthHit.device) touchSyncDevice(syncAuthHit.device);
     const abs = syncAllowedPath(qp.get('path'));
     if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
       return sendJSON(res, 404, { ok: false, message: '文件不存在' });
@@ -2935,7 +3432,7 @@ async function handleApi(req, res, pathname) {
   }
 
   if (pathname === '/api/sync/v1/file' && method === 'POST') {
-    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    var syncAuthHit = syncPrincipal(req); if (!syncAuthHit) return sendJSON(res, 401, { ok: false, message: '设备 Token 无效或已吊销' }); if (syncAuthHit.device) touchSyncDevice(syncAuthHit.device);
     const abs = syncAllowedPath(qp.get('path'));
     if (!abs) return sendJSON(res, 400, { ok: false, message: '文件路径不允许' });
     const chunks = [];

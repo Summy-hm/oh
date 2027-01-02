@@ -3005,18 +3005,14 @@
 
   function syncAdminHTML() {
     return '<div class="acct-cfg" id="syncCfg">' +
-      '<p class="cfg-tip"><b>多端数据同步</b>：<span id="syncStateText">正在读取同步状态…</span><br>' +
-      'APK、EXE、本机 Node 和网页端填写同一个 Hub 地址与同步令牌后，会按文档更新时间合并作品、用户、Pages、组织、PR 和上传文件。当前 v1 同步新增/修改与文件，删除操作暂不跨端传播。</p>' +
-      '<div class="field" style="margin:8px 0"><label>Hub 公网地址</label>' +
-        '<input id="syncHubUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://gamehub-xxxx.maozi.io" style="width:100%" /></div>' +
-      '<div class="field" style="margin:8px 0"><label>同步令牌（所有端一致）</label>' +
-        '<input id="syncToken" type="text" autocomplete="off" spellcheck="false" placeholder="所有端填写同一串同步令牌；已保存时留空不修改" style="width:100%" /></div>' +
-      '<div class="phone-line">' +
-        '<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input id="syncEnabled" type="checkbox" /> 启用自动同步（读取后短防抖触发，另有约 25 秒兜底）</label>' +
-        '<input id="syncNodeId" type="text" readonly placeholder="节点 ID" /></div>' +
+      '<p class="cfg-tip"><b>多端数据同步</b>：<span id="syncStateText">正在读取配对状态…</span><br>' +
+      'APK 与 EXE 连接同一个长期中转 Hub 后，双向同步作品、待审队列、用户/审核数据和上传文件。每台设备使用独立 Token，可单独吊销；第一台设备自动成为所有者，后续设备需要在任一所有者设备上批准。</p>' +
+      '<div class="field" style="margin:8px 0"><label>长期中转 Hub</label>' +
+        '<div id="syncHubUrl" class="api-code" style="white-space:pre-wrap;word-break:break-all"></div></div>' +
+      '<div id="syncPairBox"></div>' +
+      '<div id="syncDevicesBox"></div>' +
       '<div style="margin-top:10px">' +
-        '<button class="mini" id="saveSyncCfg" type="button">保存同步配置</button> ' +
-        '<button class="mini ghost" id="runSyncNow" type="button">保存并立即同步</button> ' +
+        '<button class="mini ghost" id="runSyncNow" type="button">立即双向同步</button> ' +
         '<span class="cfg-tip" id="syncCfgMsg"></span>' +
       '</div>' +
       '<pre id="syncResult" class="api-code" style="display:none;white-space:pre-wrap;margin-top:10px"></pre>' +
@@ -3043,7 +3039,7 @@
       return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
     }).join('');
 
-    const adminCfg = '';
+    const adminCfg = syncAdminHTML();
 
     const passwordRow = row(
       '登录密码',
@@ -3345,79 +3341,196 @@
     const msg = root.querySelector('#syncCfgMsg');
     const stateText = root.querySelector('#syncStateText');
     const resultBox = root.querySelector('#syncResult');
+    const hubBox = root.querySelector('#syncHubUrl');
+    const pairBox = root.querySelector('#syncPairBox');
+    const devicesBox = root.querySelector('#syncDevicesBox');
+    let cfg = null;
+    let devices = [];
+    let devicesError = '';
+    let requestSeq = 0;
+    let busy = false;
 
-    function render(s) {
-      if (!s) return;
-      root.querySelector('#syncHubUrl').value = s.hubUrl || '';
-      root.querySelector('#syncNodeId').value = s.nodeId || '';
-      root.querySelector('#syncToken').value = s.token || '';
-      root.querySelector('#syncEnabled').checked = !!s.enabled;
-      if (s.status && s.status.running) {
-        stateText.innerHTML = '<span style="color:#8fc7ff">正在同步…</span>';
-      } else if (s.status && s.status.lastError) {
-        stateText.innerHTML = '<span style="color:#ff8fa4">最近失败：' + esc(s.status.lastError) + '</span>';
-      } else if (s.status && s.status.lastOkAt) {
-        stateText.innerHTML = '<span style="color:#3ddc97">最近成功：' + esc(new Date(s.status.lastOkAt).toLocaleString()) + '</span>';
-      } else {
-        stateText.textContent = s.tokenConfigured ? '令牌已保存，尚未同步。' : '未配置同步令牌。';
+    function setMsg(text, color) {
+      msg.style.color = color || '#8b98b7';
+      msg.textContent = text || '';
+    }
+
+    function statusHTML(s) {
+      if (s.status && s.status.running) return '<span style="color:#8fc7ff">正在双向同步…</span>';
+      if (s.status && s.status.lastError) return '<span style="color:#ff8fa4">最近失败：' + esc(s.status.lastError) + '</span>';
+      if (s.status && s.status.lastOkAt) return '<span style="color:#3ddc97">最近成功：' + esc(new Date(s.status.lastOkAt).toLocaleString()) + '</span>';
+      if (s.paired) return '<span style="color:#3ddc97">本机设备 Token 已保存，将自动双向同步。</span>';
+      return '<span>尚未配对。</span>';
+    }
+
+    function deviceListHTML() {
+      if (!cfg || cfg.role !== 'owner') return '';
+      const pending = devices.filter((d) => d.status === 'pending');
+      const active = devices.filter((d) => d.status === 'active');
+      const row = (d, actions) =>
+        '<div class="acct-row"><b>' + esc(d.name || d.id) + '</b>' +
+        '<span class="state">' + esc(d.platform || d.role || '') + (d.lastSeenAt ? ' · ' + esc(new Date(d.lastSeenAt).toLocaleString()) : '') + '</span>' +
+        '<span>' + actions + '</span></div>';
+      let html = '<div class="acct-cfg" style="margin-top:10px"><b>设备管理</b>';
+      if (devicesError) html += '<p class="cfg-tip" style="color:#ff8fa4">' + esc(devicesError) + '</p>';
+      if (pending.length) {
+        html += '<p class="cfg-tip">待批准设备</p>';
+        html += pending.map((d) => row(d,
+          '<button class="mini" data-sync-approve="' + esc(d.id) + '" type="button">批准</button> ' +
+          '<button class="mini ghost" data-sync-deny="' + esc(d.id) + '" type="button">拒绝</button>'
+        )).join('');
       }
-      if (s.status && s.status.lastResult) {
+      if (active.length) {
+        html += '<p class="cfg-tip">已信任设备</p>';
+        html += active.map((d) => row(d,
+          d.role === 'owner' ? '<span class="cfg-tip">所有者</span>' :
+            '<button class="mini ghost" data-sync-revoke="' + esc(d.id) + '" type="button">吊销</button>'
+        )).join('');
+      }
+      if (!pending.length && !active.length) html += '<p class="cfg-tip">暂无设备记录。</p>';
+      html += '<div style="margin-top:8px"><button class="mini ghost" id="syncRefreshDevices" type="button">刷新设备列表</button></div></div>';
+      return html;
+    }
+
+    function paint() {
+      if (!cfg) return;
+      hubBox.textContent = cfg.hubUrl || '未配置';
+      stateText.innerHTML = statusHTML(cfg);
+      if (cfg.status && cfg.status.lastResult) {
         resultBox.style.display = 'block';
-        resultBox.textContent = JSON.stringify(s.status.lastResult, null, 2);
+        resultBox.textContent = JSON.stringify(cfg.status.lastResult, null, 2);
+      }
+      if (cfg.pairing) {
+        pairBox.innerHTML =
+          '<div class="acct-cfg" style="margin:8px 0">' +
+          '<p class="cfg-tip"><b>正在等待所有者设备批准…</b><br>请在另一台已配对设备的「账号与安全 → 多端数据同步」里点批准。批准后本机会自动取得独立 Token。</p>' +
+          '<button class="mini ghost" id="syncCancelPair" type="button">取消申请</button></div>';
+      } else if (cfg.paired) {
+        pairBox.innerHTML =
+          '<div class="acct-row"><b>本机：' + esc(cfg.deviceName || cfg.deviceId || '已配对') + '</b>' +
+          '<span class="state">' + (cfg.role === 'owner' ? '所有者设备' : '已信任设备') + '</span>' +
+          '<button class="mini ghost" id="syncLeave" type="button">解除本机配对</button></div>';
+      } else {
+        pairBox.innerHTML =
+          '<div style="margin:8px 0"><button class="mini" id="syncStartPair" type="button">一键配对并开启双向同步</button></div>';
+      }
+      devicesBox.innerHTML = deviceListHTML();
+    }
+
+    async function refresh() {
+      const seq = ++requestSeq;
+      try {
+        const d = await api('/api/admin/sync');
+        if (seq !== requestSeq || !root.isConnected) return;
+        cfg = d.sync;
+        devices = Array.isArray(d.devices) ? d.devices : [];
+        devicesError = d.devicesError || '';
+        paint();
+      } catch (err) {
+        if (seq === requestSeq) stateText.textContent = '读取同步状态失败：' + err.message;
       }
     }
 
-    function payload(syncNow) {
-      return {
-        hubUrl: root.querySelector('#syncHubUrl').value.trim(),
-        token: root.querySelector('#syncToken').value.trim(),
-        enabled: root.querySelector('#syncEnabled').checked,
-        intervalSec: 25,
-        syncNow
-      };
+    async function pollPair() {
+      if (!cfg || !cfg.pairing || busy) return;
+      busy = true;
+      try {
+        const d = await api('/api/admin/sync/pair/poll');
+        cfg = d.sync;
+        if (d.pair && d.pair.status === 'approved') {
+          setMsg('配对成功，正在首次双向同步…', '#3ddc97');
+          toast('配对成功', 'ok');
+        } else if (d.pair && (d.pair.status === 'denied' || d.pair.status === 'expired')) {
+          setMsg('配对未完成：' + d.pair.status, '#ff8fa4');
+        }
+        paint();
+      } catch (err) {
+        setMsg(err.message, '#ff8fa4');
+      } finally {
+        busy = false;
+      }
     }
 
-    api('/api/admin/sync').then((d) => render(d.sync)).catch((err) => {
-      stateText.textContent = '读取同步配置失败：' + err.message;
+    pairBox.addEventListener('click', async (e) => {
+      const start = e.target.closest('#syncStartPair');
+      const cancel = e.target.closest('#syncCancelPair');
+      const leave = e.target.closest('#syncLeave');
+      if (start) {
+        start.disabled = true;
+        setMsg('正在向长期 Hub 申请配对…');
+        try {
+          const d = await api('/api/admin/sync/pair/start', { method: 'POST', body: {} });
+          cfg = d.sync;
+          paint();
+          setMsg(d.pair && d.pair.mode === 'owner' ? '本机已成为所有者设备。' : '申请已发出，请在已配对设备上批准。', '#3ddc97');
+        } catch (err) {
+          setMsg(err.message, '#ff8fa4');
+          start.disabled = false;
+        }
+      } else if (cancel) {
+        await api('/api/admin/sync/pair/cancel', { method: 'POST', body: {} });
+        await refresh();
+      } else if (leave) {
+        if (!confirm('解除本机配对后，本机独立 Token 会被清除；Hub 数据不会删除。继续？')) return;
+        await api('/api/admin/sync/pair/leave', { method: 'POST', body: {} });
+        setMsg('已解除本机配对。');
+        await refresh();
+      }
     });
 
-    root.querySelector('#saveSyncCfg').addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      msg.style.color = '#8b98b7';
-      msg.textContent = '保存中…';
+    devicesBox.addEventListener('click', async (e) => {
+      const refreshBtn = e.target.closest('#syncRefreshDevices');
+      const approve = e.target.closest('[data-sync-approve]');
+      const deny = e.target.closest('[data-sync-deny]');
+      const revoke = e.target.closest('[data-sync-revoke]');
       try {
-        const d = await api('/api/admin/sync', { method: 'POST', body: payload(false) });
-        root.querySelector('#syncToken').value = '';
-        render(d.sync);
-        msg.style.color = '#3ddc97';
-        msg.textContent = '已保存。';
+        if (refreshBtn) {
+          refreshBtn.disabled = true;
+          await refresh();
+        } else if (approve) {
+          approve.disabled = true;
+          await api('/api/admin/sync/pair/approve', { method: 'POST', body: { deviceId: approve.dataset.syncApprove } });
+          setMsg('已批准，新设备将自动取得 Token。', '#3ddc97');
+          await refresh();
+        } else if (deny) {
+          deny.disabled = true;
+          await api('/api/admin/sync/pair/deny', { method: 'POST', body: { deviceId: deny.dataset.syncDeny } });
+          await refresh();
+        } else if (revoke) {
+          if (!confirm('吊销这台设备的同步 Token？该设备将立即无法继续同步。')) return;
+          revoke.disabled = true;
+          await api('/api/admin/sync/devices/' + encodeURIComponent(revoke.dataset.syncRevoke) + '/revoke', { method: 'POST', body: {} });
+          await refresh();
+        }
       } catch (err) {
-        msg.style.color = '#ff8fa4';
-        msg.textContent = err.message;
-      } finally {
-        btn.disabled = false;
+        setMsg(err.message, '#ff8fa4');
+        await refresh();
       }
     });
 
     root.querySelector('#runSyncNow').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
-      msg.style.color = '#8b98b7';
-      msg.textContent = '正在拉取、合并并推送数据，文件较多时请稍候…';
+      setMsg('正在拉取、合并并推送数据，文件较多时请稍候…');
       try {
-        const d = await api('/api/admin/sync', { method: 'POST', body: payload(true) });
-        root.querySelector('#syncToken').value = '';
-        render(d.sync);
-        msg.style.color = '#3ddc97';
-        msg.textContent = d.run && d.run.skipped ? '已有同步任务在运行。' : '同步完成。';
+        const d = await api('/api/admin/sync/run', { method: 'POST', body: {} });
+        cfg = d.sync;
+        paint();
+        setMsg(d.run && d.run.skipped ? '已有同步任务在运行。' : '双向同步完成。', '#3ddc97');
       } catch (err) {
-        msg.style.color = '#ff8fa4';
-        msg.textContent = err.message;
+        setMsg(err.message, '#ff8fa4');
+        await refresh();
       } finally {
         btn.disabled = false;
       }
     });
+
+    refresh();
+    const timer = setInterval(() => {
+      if (!root.isConnected) return clearInterval(timer);
+      if (cfg && cfg.pairing) pollPair();
+      else if (cfg && cfg.role === 'owner' && !busy) refresh();
+    }, 3500);
   }
 
   function bindPasswordSecurityCard() {

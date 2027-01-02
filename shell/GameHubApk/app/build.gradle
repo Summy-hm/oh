@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 35：v3.4.9 修复覆盖/热更后旧版本 data/pages 与 Pages 记录迁移，并显示本机 Token 配置入口。
+        // versionCode 37：v3.5.2 新增长期 Hub 一键配对、每设备独立 Token、批准/吊销与 APK/EXE 双向同步。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 35
-        versionName "3.4.9"
+        versionCode 37
+        versionName "3.5.2"
 
         ndk {
             abiFilters 'arm64-v8a'
