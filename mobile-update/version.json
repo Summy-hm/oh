@@ -1,7 +1,7 @@
 {
   "version": "3.5.5",
   "package": "gamehub-package.json",
-  "sha256": "1c926ad450e7eae9a3eb903886ffbe7d58941ed2530c27a21fe60694f377e3b5",
-  "notes": "v3.5.5：Pages 支持在线代码、作品 URL 导入和覆盖预览；账号数按稳定身份去重；手机 WebView 整体缩放。",
-  "publishedAt": "2027-01-02T07:03:19Z"
+  "sha256": "b103c6ebab3e843cdb93d56dbb29f7386e370e558519d57f50aa3ef57bfae61a",
+  "notes": "v3.5.5/code41：修复 URL 导入页原有相对 base；Pages 在线代码/URL/覆盖预览；账号去重统计；手机整体缩放。",
+  "publishedAt": "2027-01-02T07:11:34Z"
 }

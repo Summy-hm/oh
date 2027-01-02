@@ -7850,9 +7850,19 @@ async function downloadPageUrlToMap(rawUrl, req) {
   if (!/html|xml|text\/plain/i.test(fetched.contentType) && !looksHtml) {
     throw new Error('该 URL 不是可保存为 Page 的 HTML 页面');
   }
-  if (!/<base[^>]+href=/i.test(html)) {
-    const baseHref = new URL('./', fetched.finalUrl).href.replace(/"/g, '&quot;');
-    const baseTag = '<base href="' + baseHref + '">';
+  const absoluteBaseHref = new URL('./', fetched.finalUrl).href;
+  const baseHrefAttr = absoluteBaseHref.replace(/"/g, '&quot;');
+  if (/<base[^>]+href\s*=/i.test(html)) {
+    // 原页面可能自带站点内相对 <base href="/gamehubplay/.../">；保存到 Hub 后，
+    // 必须按抓取来源补成绝对地址，否则相对脚本会错误地落到当前 Hub 域名。
+    html = html.replace(/(<base[^>]+href\s*=\s*)(["']?)([^"'>\s]+)\2/i,
+      (m, prefix, quote, oldHref) => {
+        let resolved = absoluteBaseHref;
+        try { resolved = new URL(oldHref, absoluteBaseHref).href; } catch (e) {}
+        return prefix + '"' + resolved.replace(/"/g, '&quot;') + '"';
+      });
+  } else {
+    const baseTag = '<base href="' + baseHrefAttr + '">';
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head[^>]*>/i, (m) => m + baseTag);
     } else if (/<html[^>]*>/i.test(html)) {
