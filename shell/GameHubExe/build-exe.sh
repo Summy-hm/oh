@@ -13,7 +13,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="3.4.4"
+VERSION="3.4.5"
 NODE_VERSION="v22.24.0"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
