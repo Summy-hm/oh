@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 47：设备管理/多端同步仅管理员可配置；Pages 与移动端性能修复。
+        // versionCode 48：移动端响应式视口、恢复硬件加速、设备管理仅管理员。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
         versionCode 46
-        versionName "3.5.9"
+        versionName "3.6.1"
 
         ndk {
             abiFilters 'arm64-v8a'

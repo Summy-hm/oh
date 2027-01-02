@@ -47,7 +47,7 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE_CHOOSER = 2001;
     // 内置 assets 代码对应的版本；必须与 assets/nodejs-project/package.json 对齐。
     // 覆盖安装后若旧热更目录比内置版本旧，会回退/释放内置版本，避免沿用损坏的 current。
-    private static final String BUILTIN_VERSION = "3.5.9";
+    private static final String BUILTIN_VERSION = "3.6.1";
 
     // APK 只运行随包内置并在覆盖安装时释放的 GameHub 源码：
     // Node 监听 127.0.0.1:3000，WebView 只访问本机服务。
@@ -724,8 +724,7 @@ public class MainActivity extends Activity {
         if (contentHolder == null || web != null) return;
         web = new WebView(this);
         web.setVisibility(View.GONE);
-        // 宿主窗口已关闭硬件加速；显式软件层，避免部分 ROM 仍给 WebView 挂硬件层。
-        try { web.setLayerType(View.LAYER_TYPE_SOFTWARE, null); } catch (Throwable ignored) {}
+        // 使用 WebView 默认硬件合成层；软件层会让整个页面 CPU 光栅化，是手机端卡顿的主要来源之一。
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -733,7 +732,7 @@ public class MainActivity extends Activity {
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowContentAccess(true);
-        // GameHub 前端按桌面宽度设计；手机 WebView 整体缩小预览，避免触发长滚动移动布局。
+        // 前端使用 width=device-width 响应式布局；仅在个别内容超宽时允许 overview 缩小。
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         s.setSupportZoom(true);

@@ -7,14 +7,13 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
-    <!-- 关闭硬件加速：部分华为 ROM(Android12) 的 HWUI RenderThread 存在
-         释放后使用，启动加载页即 FORTIFY destroyed-mutex / SIGSEGV。
-         软件渲染绕开该系统路径；WebView 仍可正常显示（软件合成）。 -->
+    <!-- targetSdk=27 已绕开华为 Android12 上高 targetSdk 的 FORTIFY mutex abort；
+         v3.6.1 起恢复硬件加速，避免 WebView 整页软件合成导致滑动/输入严重卡顿。 -->
     <application
         android:allowBackup="true"
         android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
-        android:hardwareAccelerated="false"
+        android:hardwareAccelerated="true"
         android:largeHeap="true"
         android:label="GameHub"
         android:icon="@mipmap/ic_launcher"
