@@ -8186,14 +8186,26 @@ async function downloadRepoToMap(repoUrl, branch) {
     const url = info.host === 'github.com'
       ? 'https://codeload.github.com/' + info.owner + '/' + info.repo + '/zip/refs/heads/' + enc
       : 'https://gitee.com/' + info.owner + '/' + info.repo + '/repository/archive/' + enc + '.zip';
-    try {
-      const zip = await pagesHttpBuffer(url);
-      if (zip.length < 4 || zip[0] !== 0x50 || zip[1] !== 0x4b) {
-        throw new Error('归档地址没有返回 ZIP（Gitee 可能要求异步打包/验证）');
+    let archiveErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const zip = await pagesHttpBuffer(url);
+        if (zip.length >= 4 && zip[0] === 0x50 && zip[1] === 0x4b) {
+          const map = stripTopLevelDir(unzipToMap(zip));
+          return { map, branch: b };
+        }
+        archiveErr = new Error('归档地址没有返回 ZIP（Gitee 可能正在异步打包）');
+        // Gitee 首次访问归档会返回“后台打包中”HTML，等待后重试同一 URL。
+        if (info.host === 'gitee.com' && attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+          continue;
+        }
+      } catch (e) {
+        archiveErr = e;
+        break;
       }
-      const map = stripTopLevelDir(unzipToMap(zip));
-      return { map, branch: b };
-    } catch (archiveErr) {
+    }
+    if (archiveErr) {
       // Gitee 网页归档会变成异步打包 HTML；公开仓库的浅克隆更稳定，作为兜底。
       try {
         const map = cloneRepoToMap(info, b);

@@ -1,7 +1,7 @@
 {
   "version": "3.5.8",
   "package": "gamehub-package.json",
-  "sha256": "fc219cac4fcce700046c1e4a32fa6f17d913fa67cfeb08cb2160ff6dbc7c8eca",
-  "notes": "v3.5.8/code46：Gitee 仓库导入增加 git 浅克隆兜底；修正旧 Token 状态覆盖真实发布错误。",
-  "publishedAt": "2027-01-02T08:14:47Z"
+  "sha256": "f56c60c9e2ef3b5c3fbb2883d8a22d7ac4a968f89a3d6853ba191e7b5ba6c0a0",
+  "notes": "v3.5.8/code46：修复 Gitee 异步归档导致的公开仓库导入失败，增加等待重试与浅克隆兜底；修正旧 Token 状态误显示。",
+  "publishedAt": "2027-01-02T08:16:53Z"
 }
