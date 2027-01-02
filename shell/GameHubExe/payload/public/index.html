@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=1280, user-scalable=yes, viewport-fit=cover" />
 <title>GameHub · 游戏发布平台</title>
 <style>
   :root{
@@ -26,6 +26,17 @@
   button{font-family:inherit}
   .hidden{display:none !important}
   .mono{font-variant-numeric:tabular-nums}
+
+  /* Pages 全屏预览：保留顶部导航，内容区覆盖剩余视口 */
+  #pgViewer{position:fixed;left:0;right:0;bottom:0;z-index:70;display:none;flex-direction:column;
+    background:#05070d;border-top:1px solid rgba(255,255,255,.12);box-shadow:0 -18px 50px rgba(0,0,0,.45)}
+  #pgViewer.open{display:flex}
+  #pgViewerBar{height:46px;flex:0 0 46px;display:flex;align-items:center;gap:10px;padding:0 12px;
+    background:rgba(13,17,31,.96);border-bottom:1px solid rgba(255,255,255,.1);font-size:13px}
+  #pgViewerTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#e8eeff}
+  #pgViewerFrame{flex:1;width:100%;border:0;background:#fff}
+  #pgCode{width:100%;min-height:260px;resize:vertical;border-radius:12px;border:1px solid rgba(255,255,255,.14);
+    background:#080b16;color:#dce6ff;padding:12px;font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 
   /* 登录 */
   .auth-split{display:flex;align-items:center;gap:10px;margin:18px 0 12px;color:#6f7c9c;font-size:11.5px}
@@ -802,8 +813,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.4.7';
-  const BUILD_TAG = '20270102g';
+  const APP_VERSION = '3.5.5';
+  const BUILD_TAG = '20270102h-code40';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -4187,14 +4198,19 @@
         : '';
       const srcText = p.source.type === 'repo'
         ? '仓库 ' + esc(p.source.repoUrl || '') + (p.source.branch ? ' @' + esc(p.source.branch) : '')
-        : '本地上传';
+        : p.source.type === 'url'
+          ? '作品 URL ' + esc(p.source.url || p.source.finalUrl || '')
+          : p.source.type === 'code'
+            ? '在线代码'
+            : '本地上传';
       return '<tr>' +
         '<td><b>' + esc(p.title) + '</b><div class="hint" style="margin:3px 0 0;word-break:break-all">' +
           srcText + ' · ' + p.fileCount + ' 文件 · ' + (p.bytes / 1024).toFixed(1) + 'KB · ' + esc(ago(p.updatedAt)) +
           statusHtml +
         '</div></td>' +
         '<td class="tok-acts" style="white-space:nowrap">' +
-          '<a class="mini" href="' + esc(directUrl) + '" target="_blank" rel="noopener">本机打开</a>' +
+          '<a class="mini" href="' + esc(directUrl) + '" data-pg-open="' + esc(directUrl) + '" data-pg-title="' + esc(p.title) + '">覆盖打开</a>' +
+          '<a class="mini" href="' + esc(directUrl) + '" target="_blank" rel="noopener">新窗口</a>' +
           '<button class="mini" data-pg-copy="' + esc(localAbsUrl) + '" type="button">复制本机</button>' +
           (p.remoteUrl
             ? '<a class="mini" href="' + esc(p.remoteUrl) + '" target="_blank" rel="noopener">公网打开</a>' +
@@ -4246,14 +4262,24 @@
       ghCard +
       '<div class="pane-card">' +
         '<h3>部署新 Page</h3>' +
-        '<p class="hint">把含 <code>index.html</code> 的文件夹、多个网页文件，或公开 Gitee/GitHub 仓库部署成 ' +
+        '<p class="hint">可以在线写代码、输入已发布的 GameHub 作品 URL、上传网页文件夹，或导入公开 Gitee/GitHub 仓库，部署成 ' +
           '<code>/pages/页面ID/</code> 本机直链；配置 GitHub Token 后会同时发布到固定公网地址。</p>' +
         '<div class="token-form"><input id="pgTitle" type="text" maxlength="60" placeholder="页面标题（会出现在链接里）" style="flex:1;min-width:240px" /></div>' +
-        '<div class="token-form" style="gap:8px">' +
-          '<button type="button" class="btn pg-src btn-primary" data-src="files">本地文件</button>' +
-          '<button type="button" class="btn pg-src btn-ghost" data-src="repo">公开仓库 URL</button>' +
+        '<div class="token-form" style="gap:8px;flex-wrap:wrap">' +
+          '<button type="button" class="btn pg-src btn-primary" data-src="code">在线代码</button>' +
+          '<button type="button" class="btn pg-src btn-ghost" data-src="url">作品 URL</button>' +
+          '<button type="button" class="btn pg-src btn-ghost" data-src="files">本地文件</button>' +
+          '<button type="button" class="btn pg-src btn-ghost" data-src="repo">公开仓库</button>' +
         '</div>' +
-        '<div id="pgFilesBox">' +
+        '<div id="pgCodeBox">' +
+          '<textarea id="pgCode" spellcheck="false" placeholder="在这里写完整 HTML。例如：&#10;&lt;!doctype html&gt;&lt;html&gt;&lt;body&gt;&lt;h1&gt;Hello GameHub&lt;/h1&gt;&lt;/body&gt;&lt;/html&gt;"></textarea>' +
+          '<p class="hint">单文件 HTML 可直接部署；需要多文件/图片资源时请改用本地文件夹或公开仓库。</p>' +
+        '</div>' +
+        '<div id="pgUrlBox" style="display:none">' +
+          '<div class="token-form"><input id="pgUrl" type="text" placeholder="输入公开作品直链，例如 https://.../game/5.html 或 /blob/xxxx.html" style="flex:1;min-width:260px" /></div>' +
+          '<p class="hint">优先填写最终 HTML 文件地址；公网 Hub 不能访问你手机上的 127.0.0.1 本机地址，本机 URL 请在对应 APK/EXE 内导入。</p>' +
+        '</div>' +
+        '<div id="pgFilesBox" style="display:none">' +
           '<div class="token-form"><input id="pgFiles" type="file" multiple /></div>' +
           '<div class="token-form"><input id="pgDir" type="file" webkitdirectory="" directory="" multiple />' +
             '<span class="hint">或选择整个网站文件夹（保留子目录结构）</span></div>' +
@@ -4278,8 +4304,9 @@
           : '<p class="hint">还没有部署页面。</p>') +
       '</div>';
 
-    let src = 'files';
+    let src = 'code';
     const fileMap = {};
+    const sourceBoxes = { code: 'pgCodeBox', url: 'pgUrlBox', files: 'pgFilesBox', repo: 'pgRepoBox' };
     box.querySelectorAll('.pg-src').forEach((b) => {
       b.addEventListener('click', () => {
         src = b.dataset.src;
@@ -4288,8 +4315,9 @@
           x.classList.toggle('btn-primary', on);
           x.classList.toggle('btn-ghost', !on);
         });
-        $('pgFilesBox').style.display = src === 'files' ? '' : 'none';
-        $('pgRepoBox').style.display = src === 'repo' ? '' : 'none';
+        Object.entries(sourceBoxes).forEach(([key, id]) => {
+          $(id).style.display = src === key ? '' : 'none';
+        });
       });
     });
 
@@ -4364,8 +4392,19 @@
           body.branch = $('pgBranch').value.trim();
           if (!body.repoUrl) throw new Error('请填写仓库 URL');
           st.textContent = '正在下载并解压仓库…';
+        } else if (src === 'url') {
+          body.source = 'url';
+          body.pageUrl = $('pgUrl').value.trim();
+          if (!body.pageUrl) throw new Error('请填写作品 URL');
+          st.textContent = '正在抓取作品页面…';
+        } else if (src === 'code') {
+          body.source = 'code';
+          body.html = $('pgCode').value;
+          if (!body.html.trim()) throw new Error('请先写入页面代码');
+          st.textContent = '正在保存在线代码…';
         } else {
           if (!Object.keys(fileMap).length) throw new Error('请先选择文件或文件夹');
+          body.source = 'files';
           body.files = fileMap;
           st.textContent = '正在上传文件…';
         }
@@ -4389,6 +4428,43 @@
     box.querySelectorAll('[data-pg-copy]').forEach((b) => {
       b.addEventListener('click', () => copyText(b.dataset.pgCopy));
     });
+
+    const openPgViewer = (url, title) => {
+      let viewer = document.getElementById('pgViewer');
+      if (!viewer) {
+        viewer = document.createElement('div');
+        viewer.id = 'pgViewer';
+        viewer.innerHTML =
+          '<div id="pgViewerBar">' +
+            '<b>Page 预览</b><span id="pgViewerTitle"></span>' +
+            '<a id="pgViewerNew" class="mini" target="_blank" rel="noopener">新窗口</a>' +
+            '<button id="pgViewerClose" class="mini danger" type="button">关闭</button>' +
+          '</div>' +
+          '<iframe id="pgViewerFrame" title="Page 预览"></iframe>';
+        document.body.appendChild(viewer);
+        const positionViewer = () => {
+          const header = document.querySelector('header');
+          viewer.style.top = ((header && header.offsetHeight) || 56) + 'px';
+        };
+        window.addEventListener('resize', positionViewer);
+        document.getElementById('pgViewerClose').addEventListener('click', () => {
+          viewer.classList.remove('open');
+          document.getElementById('pgViewerFrame').src = 'about:blank';
+        });
+        positionViewer();
+      }
+      viewer.querySelector('#pgViewerTitle').textContent = title || url;
+      viewer.querySelector('#pgViewerNew').href = url;
+      viewer.querySelector('#pgViewerFrame').src = url;
+      viewer.classList.add('open');
+    };
+    box.querySelectorAll('[data-pg-open]').forEach((a) => {
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        openPgViewer(a.dataset.pgOpen, a.dataset.pgTitle);
+      });
+    });
+
     box.querySelectorAll('[data-pg-publish]').forEach((b) => {
       b.addEventListener('click', async () => {
         if (!ghCfg.configured) {

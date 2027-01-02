@@ -93,6 +93,34 @@ function normalizeUser(u) {
   return merged;
 }
 
+function accountIdentityKeys(user) {
+  const keys = ['id:' + String(user.id || '')];
+  const email = normEmail(user.email || '');
+  if (email) keys.push('email:' + email);
+  const phone = normalizePhone(user.phone || '');
+  if (phone) keys.push('phone:' + phone);
+  for (const provider of ['gitee', 'github']) {
+    const providerId = user.oauth && user.oauth[provider] && user.oauth[provider].id;
+    if (providerId) keys.push(provider + ':' + String(providerId));
+  }
+  return keys;
+}
+
+/* 首页“作者与玩家”只统计真实账号。重复登录不会新增用户；历史上若因邮箱/手机号/OAuth
+   产生过重复记录，也按稳定身份折叠，避免把同一人显示成多个账号。 */
+function distinctAccountCount(users) {
+  const seen = new Set();
+  let count = 0;
+  for (const user of Array.isArray(users) ? users : []) {
+    if (!user || !user.id) continue;
+    const keys = accountIdentityKeys(user);
+    const duplicated = keys.some((key) => seen.has(key));
+    if (!duplicated) count += 1;
+    keys.forEach((key) => seen.add(key));
+  }
+  return count;
+}
+
 function normalizeGame(g) {
   const merged = Object.assign(
     {
@@ -4988,6 +5016,8 @@ async function handleApi(req, res, pathname) {
       ok: true,
       pending: pending.length,
       rejected: db.games.filter((g) => g.reviewStatus === 'rejected').length,
+      accounts: distinctAccountCount(db.users),
+      userRecords: db.users.length,
       checkedAt: nowISO()
     });
   }
@@ -5073,7 +5103,12 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, {
       ok: true,
       stats: Object.assign(
-        { games: pool.length, users: db.users.length, ratings: db.games.reduce((n, g) => n + (g.ratings || []).length, 0) },
+        {
+          games: pool.length,
+          users: distinctAccountCount(db.users),
+          userRecords: db.users.length,
+          ratings: db.games.reduce((n, g) => n + (g.ratings || []).length, 0)
+        },
         (({ onlineUsers, onlineAdmins }) => ({ onlineUsers, onlineAdmins }))(presenceSnapshot())
       ),
       sections: sections.map((s) => Object.assign({}, s, { games: s.games.map((g) => cardGame(g, viewer)) })),
@@ -7719,6 +7754,119 @@ function pagesHttpBuffer(url, redirects = 5) {
   });
 }
 
+function isPrivateOrLocalIp(ip) {
+  const s = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIPv4(s)) {
+    const p = s.split('.').map(Number);
+    return p[0] === 0 || p[0] === 10 || p[0] === 127 ||
+      (p[0] === 172 && p[1] >= 16 && p[1] <= 31) ||
+      (p[0] === 192 && p[1] === 168) ||
+      (p[0] === 169 && p[1] === 254) ||
+      (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+  }
+  if (net.isIPv6(s)) {
+    return s === '::1' || s.startsWith('fe80') || s.startsWith('fc') || s.startsWith('fd') ||
+      s.startsWith('::ffff:127.') || s.startsWith('::ffff:10.') ||
+      s.startsWith('::ffff:192.168.') || s.startsWith('::ffff:172.');
+  }
+  return false;
+}
+
+async function assertFetchablePageUrl(rawUrl, req) {
+  let url;
+  try { url = new URL(String(rawUrl || '').trim()); }
+  catch (e) { throw new Error('作品 URL 格式不正确'); }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error('只支持 http/https 作品链接');
+  }
+  if (url.username || url.password) throw new Error('URL 中不能包含账号密码');
+
+  const host = url.hostname.toLowerCase();
+  const directLocal = isDirectLoopbackRequest(req);
+  const localHostName = host === 'localhost' || host.endsWith('.localhost');
+  if (localHostName && !directLocal) {
+    throw new Error('127.0.0.1/localhost 作品只能在对应的本机 APK/EXE 服务中导入；公网 Hub 无法访问你的手机本机地址');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrLocalIp(host) && !directLocal) {
+      throw new Error('不能让公网 Hub 访问内网地址；请改用公网链接，或在本机 APK/EXE 中操作');
+    }
+  } else {
+    try {
+      const records = await dns.lookup(host, { all: true });
+      if (!directLocal && records.some((r) => isPrivateOrLocalIp(r.address))) {
+        throw new Error('该域名解析到内网地址，公网 Hub 不能直接抓取');
+      }
+    } catch (e) {
+      if (/内网|localhost|本机/.test(e.message)) throw e;
+      throw new Error('作品域名解析失败：' + host);
+    }
+  }
+  return url;
+}
+
+function pagesUrlBuffer(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    const lib = url.protocol === 'https:' ? pagesHttps : pagesHttp;
+    const req = lib.get(url, {
+      headers: { 'User-Agent': 'GameHub-Pages', Accept: 'text/html,application/xhtml+xml,*/*' }
+    }, (resp) => {
+      const status = resp.statusCode || 0;
+      if ([301, 302, 303, 307, 308].includes(status) && resp.headers.location && redirects > 0) {
+        resp.resume();
+        return resolve(pagesUrlBuffer(new URL(resp.headers.location, url), redirects - 1));
+      }
+      if (status !== 200) {
+        resp.resume();
+        return reject(new Error('抓取作品 URL 失败：HTTP ' + status));
+      }
+      const chunks = [];
+      let size = 0;
+      resp.on('data', (c) => {
+        size += c.length;
+        if (size > 8 * 1024 * 1024) {
+          req.destroy(new Error('作品 HTML 过大（>8MB）'));
+        } else {
+          chunks.push(c);
+        }
+      });
+      resp.on('end', () => resolve({
+        buffer: Buffer.concat(chunks),
+        finalUrl: url.toString(),
+        contentType: String(resp.headers['content-type'] || '')
+      }));
+      resp.on('error', reject);
+    });
+    req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('抓取作品 URL 超时')));
+  });
+}
+
+async function downloadPageUrlToMap(rawUrl, req) {
+  const target = await assertFetchablePageUrl(rawUrl, req);
+  const fetched = await pagesUrlBuffer(target);
+  let html = fetched.buffer.toString('utf8');
+  const looksHtml = /^\s*(?:<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>])/i.test(html);
+  if (!/html|xml|text\/plain/i.test(fetched.contentType) && !looksHtml) {
+    throw new Error('该 URL 不是可保存为 Page 的 HTML 页面');
+  }
+  if (!/<base[^>]+href=/i.test(html)) {
+    const baseHref = new URL('./', fetched.finalUrl).href.replace(/"/g, '&quot;');
+    const baseTag = '<base href="' + baseHref + '">';
+    if (/<head[^>]*>/i.test(html)) {
+      html = html.replace(/<head[^>]*>/i, (m) => m + baseTag);
+    } else if (/<html[^>]*>/i.test(html)) {
+      html = html.replace(/<html[^>]*>/i, (m) => m + '<head>' + baseTag + '</head>');
+    } else {
+      html = baseTag + html;
+    }
+  }
+  return {
+    map: new Map([['index.html', Buffer.from(html, 'utf8')]]),
+    finalUrl: fetched.finalUrl
+  };
+}
+
 function parseRepoUrl(raw) {
   const m = /^https?:\/\/(?:www\.)?(github\.com|gitee\.com)\/([^/]+)\/([^/#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+))?\/?(?:[#?].*)?$/i
     .exec(String(raw || '').trim());
@@ -7854,19 +8002,27 @@ async function handlePagesApi(req, res, pathname) {
     let fileMap = new Map();
     let source = { type: 'files' };
     try {
-      if (body.source === 'repo' || body.repoUrl) {
+      if (body.source === 'url' || body.pageUrl) {
+        const pageUrl = String(body.pageUrl || body.url || '').trim();
+        const r = await downloadPageUrlToMap(pageUrl, req);
+        fileMap = r.map;
+        source = { type: 'url', url: pageUrl, finalUrl: r.finalUrl };
+      } else if (body.source === 'repo' || body.repoUrl) {
         const r = await downloadRepoToMap(String(body.repoUrl || ''), String(body.branch || ''));
         fileMap = r.map;
         source = { type: 'repo', repoUrl: String(body.repoUrl || ''), branch: r.branch };
+      } else if (body.source === 'code' || body.html) {
+        const html = String(body.html || '').trim();
+        if (!html) return sendJSON(res, 400, { ok: false, message: '请先写入页面代码' }), true;
+        fileMap.set('index.html', Buffer.from(html, 'utf8'));
+        source = { type: 'code' };
       } else if (body.files && typeof body.files === 'object') {
         for (const [rel, b64] of Object.entries(body.files)) {
           if (typeof b64 !== 'string' || !b64) continue;
           fileMap.set(rel, Buffer.from(b64, 'base64'));
         }
-      } else if (body.html) {
-        fileMap.set('index.html', Buffer.from(String(body.html), 'utf8'));
       } else {
-        return sendJSON(res, 400, { ok: false, message: '没有收到文件或仓库地址' }), true;
+        return sendJSON(res, 400, { ok: false, message: '没有收到代码、文件、作品 URL 或仓库地址' }), true;
       }
     } catch (e) {
       return sendJSON(res, 400, { ok: false, message: e.message }), true;
