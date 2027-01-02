@@ -4034,39 +4034,80 @@
   async function renderPages(box, me) {
     box.innerHTML = '<div class="pane-card"><p class="hint">正在加载 Pages…</p></div>';
     let pages = [];
-    try {
-      const result = await api('/api/pages');
-      pages = result.pages || [];
-    } catch (err) {
-      box.innerHTML = '<div class="pane-card"><p class="hint">' + esc(err.message) + '</p></div>';
+    let ghCfg = { configured: false, canConfigure: false, owner: 'Summy-hm', repo: 'gamehubplay' };
+    const [pagesResult, configResult] = await Promise.allSettled([
+      api('/api/pages'),
+      api('/api/pages/config')
+    ]);
+    if (pagesResult.status === 'rejected') {
+      box.innerHTML = '<div class="pane-card"><p class="hint">' + esc(pagesResult.reason.message || 'Pages 加载失败') + '</p></div>';
       return;
+    }
+    pages = pagesResult.value.pages || [];
+    if (configResult.status === 'fulfilled' && configResult.value.config) {
+      ghCfg = configResult.value.config;
     }
 
     const rows = pages.map((p) => {
       const directUrl = p.directUrl || ('/pages/' + p.id + '/');
       const publicOrigin = String(state.meta.publicBase || location.origin).replace(/\/$/, '');
-      const absUrl = p.remoteUrl || (publicOrigin + directUrl);
-      const openUrl = p.remoteUrl || directUrl;
+      const localAbsUrl = publicOrigin + directUrl;
+      const remoteCode = p.remote && p.remote.code;
+      const statusHtml = p.remoteUrl
+        ? ' · <span style="color:#7ee787">GitHub 固定公网已发布</span>'
+        : remoteCode === 'token_required'
+          ? ' · <span style="color:#f0c674">仅本机链接：等待配置 GitHub Token</span>'
+          : p.remoteError
+            ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>'
+            : ' · <span style="color:#f0c674">仅本机链接：尚未发布到 GitHub</span>';
+      const retryHtml = !p.remoteUrl && ghCfg.canConfigure
+        ? '<button class="mini" data-pg-publish="' + esc(p.id) + '" type="button">' +
+          (ghCfg.configured ? '重试公网发布' : '配置 Token 后发布') + '</button>'
+        : '';
       const srcText = p.source.type === 'repo'
         ? '仓库 ' + esc(p.source.repoUrl || '') + (p.source.branch ? ' @' + esc(p.source.branch) : '')
         : '本地上传';
       return '<tr>' +
         '<td><b>' + esc(p.title) + '</b><div class="hint" style="margin:3px 0 0;word-break:break-all">' +
           srcText + ' · ' + p.fileCount + ' 文件 · ' + (p.bytes / 1024).toFixed(1) + 'KB · ' + esc(ago(p.updatedAt)) +
-          (p.remoteUrl ? ' · <span style="color:#7ee787">GitHub 固定公网</span>' : (p.remoteError ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>' : '')) +
+          statusHtml +
         '</div></td>' +
         '<td class="tok-acts" style="white-space:nowrap">' +
-          '<a class="mini" href="' + esc(openUrl) + '" target="_blank" rel="noopener">打开</a>' +
-          '<button class="mini" data-pg-copy="' + esc(absUrl) + '" type="button">复制链接</button>' +
+          '<a class="mini" href="' + esc(directUrl) + '" target="_blank" rel="noopener">本机打开</a>' +
+          '<button class="mini" data-pg-copy="' + esc(localAbsUrl) + '" type="button">复制本机</button>' +
+          (p.remoteUrl
+            ? '<a class="mini" href="' + esc(p.remoteUrl) + '" target="_blank" rel="noopener">公网打开</a>' +
+              '<button class="mini" data-pg-copy="' + esc(p.remoteUrl) + '" type="button">复制公网</button>'
+            : retryHtml) +
           '<button class="mini danger" data-pg-del="' + p.id + '" type="button">删除</button>' +
         '</td></tr>';
     }).join('');
 
+    const ghCard = ghCfg.canConfigure ? (
+      '<div class="pane-card" id="pgGhCard">' +
+        '<h3>GitHub 固定公网</h3>' +
+        '<p class="hint">固定地址为 <code>https://' + esc((ghCfg.owner || 'Summy-hm').toLowerCase()) +
+          '.github.io/' + esc(ghCfg.repo || 'gamehubplay') + '/pages/页面ID/</code>。' +
+          (ghCfg.configured
+            ? '当前已保存 Token；更换时粘贴新 Token 并保存。'
+            : '首次使用请粘贴有 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code> 仓库 Contents 读写权限的 GitHub Token。Token 会用本机密钥加密后保存在应用私有数据目录，不会打进安装包，也不会通过查询接口返回页面。') +
+        '</p>' +
+        '<div class="token-form">' +
+          '<input id="pgGhToken" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
+            'placeholder="' + (ghCfg.configured ? '已保存；留空则不修改，填写则更换 Token' : '粘贴 GitHub Token') + '" style="flex:1;min-width:280px" />' +
+          '<button class="btn btn-primary" id="pgGhSave" type="button">' + (ghCfg.configured ? '更新并发布' : '保存并发布') + '</button>' +
+        '</div>' +
+        '<p class="hint" id="pgGhStatus"></p>' +
+        '<p class="form-err" id="pgGhErr"></p>' +
+      '</div>'
+    ) : '';
+
     box.innerHTML =
+      ghCard +
       '<div class="pane-card">' +
         '<h3>部署新 Page</h3>' +
         '<p class="hint">把含 <code>index.html</code> 的文件夹、多个网页文件，或公开 Gitee/GitHub 仓库部署成 ' +
-          '<code>/pages/页面ID/</code> 直链。部署后用当前域名直接打开，服务器按 ID 读取 <code>data/pages</code> 里的文件；无需配置公网地址、部署令牌或环境变量。</p>' +
+          '<code>/pages/页面ID/</code> 本机直链；配置 GitHub Token 后会同时发布到固定公网地址。</p>' +
         '<div class="token-form"><input id="pgTitle" type="text" maxlength="60" placeholder="页面标题（会出现在链接里）" style="flex:1;min-width:240px" /></div>' +
         '<div class="token-form" style="gap:8px">' +
           '<button type="button" class="btn pg-src btn-primary" data-src="files">本地文件</button>' +
@@ -4111,6 +4152,41 @@
         $('pgRepoBox').style.display = src === 'repo' ? '' : 'none';
       });
     });
+
+    const ghSaveBtn = $('pgGhSave');
+    if (ghSaveBtn) {
+      ghSaveBtn.addEventListener('click', async () => {
+        const token = $('pgGhToken').value.trim();
+        const err = $('pgGhErr');
+        const st = $('pgGhStatus');
+        err.textContent = '';
+        st.textContent = '';
+        if (!token && !ghCfg.configured) {
+          err.textContent = '请先粘贴 GitHub Token';
+          return;
+        }
+        ghSaveBtn.disabled = true;
+        const oldText = ghSaveBtn.textContent;
+        ghSaveBtn.textContent = '校验并创建仓库…';
+        try {
+          const result = await api('/api/pages/config', {
+            method: 'POST',
+            body: { token, owner: ghCfg.owner, repo: ghCfg.repo }
+          });
+          ghCfg = result.config || ghCfg;
+          $('pgGhToken').value = '';
+          st.textContent = result.message || '已保存，已有页面将在后台发布。';
+          toast('GitHub Pages 配置已保存');
+        } catch (e) {
+          if (e.data && e.data.config) ghCfg = e.data.config;
+          err.textContent = e.message || '保存失败';
+        } finally {
+          $('pgGhToken').value = '';
+          ghSaveBtn.disabled = false;
+          ghSaveBtn.textContent = oldText;
+        }
+      });
+    }
 
     const ingest = async (list) => {
       let total = 0;
@@ -4172,6 +4248,30 @@
 
     box.querySelectorAll('[data-pg-copy]').forEach((b) => {
       b.addEventListener('click', () => copyText(b.dataset.pgCopy));
+    });
+    box.querySelectorAll('[data-pg-publish]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        if (!ghCfg.configured) {
+          const tokenInput = $('pgGhToken');
+          if (tokenInput) {
+            tokenInput.focus();
+            tokenInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          toast('请先填写并保存 GitHub Token', 'err');
+          return;
+        }
+        const oldText = b.textContent;
+        b.disabled = true;
+        b.textContent = '发布中…';
+        try {
+          await api('/api/pages/' + encodeURIComponent(b.dataset.pgPublish) + '/publish', { method: 'POST' });
+          toast('已发布到 GitHub 固定公网');
+          await renderPages(box, me);
+        } catch (e) {
+          toast(e.message || '公网发布失败', 'err');
+          await renderPages(box, me);
+        }
+      });
     });
     box.querySelectorAll('[data-pg-del]').forEach((b) => {
       b.addEventListener('click', async () => {

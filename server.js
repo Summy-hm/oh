@@ -6514,14 +6514,8 @@ function gameplayPath(p) {
 }
 
 const PAGES_GH_CONFIG_FILE = path.join(DATA_DIR, 'github-pages.json');
-const PAGES_GH_SECRET_FILES = [
-  path.join(DATA_DIR, 'github-pages.secret.json'),
-  path.join(ROOT, 'github-pages.secret.json'),
-  path.join(process.cwd(), 'github-pages.secret.json'),
-  path.join(path.dirname(process.execPath), 'github-pages.secret.json')
-];
-let PAGES_GH_BUNDLED_SECRET = {};
-try { PAGES_GH_BUNDLED_SECRET = require('./pages-secret.generated.js'); } catch (e) {}
+const PAGES_GH_KEY_FILE = path.join(DATA_DIR, '.github-pages.key');
+const PAGES_GH_SECRET_PREFIX = 'enc:v1:';
 let ghPagesQueue = Promise.resolve();
 let ghPagesEnsurePromise = null;
 
@@ -6529,15 +6523,98 @@ function readJsonIfExists(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; }
 }
 
+function getPagesLocalKey() {
+  try {
+    const existing = fs.readFileSync(PAGES_GH_KEY_FILE, 'utf8').trim();
+    const key = Buffer.from(existing, 'base64');
+    if (key.length === 32) return key;
+  } catch (e) {}
+  const key = crypto.randomBytes(32);
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(PAGES_GH_KEY_FILE, key.toString('base64'), { mode: 0o600 });
+  try { fs.chmodSync(PAGES_GH_KEY_FILE, 0o600); } catch (e) {}
+  return key;
+}
+
+function encryptPagesSecret(plain) {
+  const value = String(plain || '').trim();
+  if (!value) return '';
+  if (value.startsWith(PAGES_GH_SECRET_PREFIX)) return value;
+  const key = getPagesLocalKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return PAGES_GH_SECRET_PREFIX + [
+    iv.toString('base64'), tag.toString('base64'), encrypted.toString('base64')
+  ].join(':');
+}
+
+function decryptPagesSecret(stored) {
+  const value = String(stored || '');
+  if (!value.startsWith(PAGES_GH_SECRET_PREFIX)) return value.trim();
+  try {
+    const parts = value.slice(PAGES_GH_SECRET_PREFIX.length).split(':');
+    if (parts.length !== 3) return '';
+    const [ivB64, tagB64, dataB64] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getPagesLocalKey(),
+      Buffer.from(ivB64, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    return Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64')),
+      decipher.final()
+    ]).toString('utf8').trim();
+  } catch (e) {
+    return '';
+  }
+}
+
+function migrateGithubPagesTokenAtRest() {
+  try {
+    const raw = readJsonIfExists(PAGES_GH_CONFIG_FILE);
+    if (raw.token && !String(raw.token).startsWith(PAGES_GH_SECRET_PREFIX)) {
+      raw.token = encryptPagesSecret(raw.token);
+      fs.writeFileSync(PAGES_GH_CONFIG_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
+      try { fs.chmodSync(PAGES_GH_CONFIG_FILE, 0o600); } catch (e) {}
+    }
+  } catch (e) {}
+}
+
 function githubPagesConfig() {
+  // Token 只允许来自运行时环境变量或应用私有数据目录；不打进 APK/EXE，避免公开安装包被解包提取。
   const dataCfg = readJsonIfExists(PAGES_GH_CONFIG_FILE);
-  const fileCfg = Object.assign({}, ...PAGES_GH_SECRET_FILES.map(readJsonIfExists));
-  const bundled = PAGES_GH_BUNDLED_SECRET || {};
   return {
-    owner: process.env.GAMEHUB_GH_PAGES_OWNER || dataCfg.owner || fileCfg.owner || bundled.owner || 'Summy-hm',
-    repo: process.env.GAMEHUB_GH_PAGES_REPO || dataCfg.repo || fileCfg.repo || bundled.repo || 'gamehubplay',
-    branch: process.env.GAMEHUB_GH_PAGES_BRANCH || dataCfg.branch || fileCfg.branch || bundled.branch || 'main',
-    token: process.env.GAMEHUB_GH_PAGES_TOKEN || dataCfg.token || fileCfg.token || bundled.token || ''
+    owner: process.env.GAMEHUB_GH_PAGES_OWNER || dataCfg.owner || 'Summy-hm',
+    repo: process.env.GAMEHUB_GH_PAGES_REPO || dataCfg.repo || 'gamehubplay',
+    branch: process.env.GAMEHUB_GH_PAGES_BRANCH || dataCfg.branch || 'main',
+    token: process.env.GAMEHUB_GH_PAGES_TOKEN || decryptPagesSecret(dataCfg.token) || ''
+  };
+}
+
+function saveGithubPagesConfig(patch) {
+  const current = readJsonIfExists(PAGES_GH_CONFIG_FILE);
+  const next = Object.assign({}, current, patch);
+  if (Object.prototype.hasOwnProperty.call(patch || {}, 'token')) {
+    next.token = encryptPagesSecret(patch.token);
+  }
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(PAGES_GH_CONFIG_FILE, JSON.stringify(next, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(PAGES_GH_CONFIG_FILE, 0o600); } catch (e) {}
+  ghPagesEnsurePromise = null;
+  return next;
+}
+
+function githubPagesPublicConfig(user) {
+  const cfg = githubPagesConfig();
+  return {
+    configured: !!cfg.token,
+    owner: cfg.owner,
+    repo: cfg.repo,
+    branch: cfg.branch,
+    canConfigure: !!(user && (user.role === 'admin' || user.id === 1))
   };
 }
 
@@ -6578,7 +6655,7 @@ function githubPagesApi(cfg, method, apiPath, body) {
 
 async function ensureGithubPages(cfg) {
   if (ghPagesEnsurePromise) return ghPagesEnsurePromise;
-  ghPagesEnsurePromise = (async () => {
+  const run = (async () => {
     const repoPath = '/repos/' + encodeURIComponent(cfg.owner) + '/' + encodeURIComponent(cfg.repo);
     let branch = cfg.branch;
     try {
@@ -6601,13 +6678,19 @@ async function ensureGithubPages(cfg) {
     try {
       await githubPagesApi(cfg, 'POST', repoPath + '/pages', { source: { branch, path: '/' } });
     } catch (e) {
-      if (!/HTTP 409|already/i.test(e.message)) {
-        // Pages 已开通时 GitHub 可能返回 409；不影响后续 Git 提交。
+      if (!/HTTP 409|already|GitHub Pages is already enabled/i.test(e.message)) {
+        // Pages 已开通时 GitHub 可能返回 409；其它开通错误也不阻断已存在仓库的 Git 提交。
       }
     }
     return branch;
   })();
-  return ghPagesEnsurePromise;
+  ghPagesEnsurePromise = run;
+  try {
+    return await run;
+  } catch (e) {
+    if (ghPagesEnsurePromise === run) ghPagesEnsurePromise = null;
+    throw e;
+  }
 }
 
 function enqueueGithubPages(task) {
@@ -6954,6 +7037,50 @@ async function handlePagesApi(req, res, pathname) {
   const user = getSessionUser(req);
   if (!user) { sendJSON(res, 401, { ok: false, message: '请先登录' }); return true; }
 
+  if (pathname === '/api/pages/config' && req.method === 'GET') {
+    return sendJSON(res, 200, { ok: true, config: githubPagesPublicConfig(user) }), true;
+  }
+
+  if (pathname === '/api/pages/config' && req.method === 'POST') {
+    if (user.role !== 'admin' && user.id !== 1) {
+      return sendJSON(res, 403, { ok: false, message: '仅管理员可配置 Pages 发布令牌' }), true;
+    }
+    const body = await readBody(req, 32 * 1024);
+    const current = githubPagesConfig();
+    const token = String(body.token || '').trim();
+    const owner = String(body.owner || current.owner || 'Summy-hm').trim();
+    const repo = String(body.repo || current.repo || 'gamehubplay').trim();
+    if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}[A-Za-z0-9])?$/.test(owner) ||
+        !/^[A-Za-z0-9._-]{1,100}$/.test(repo)) {
+      return sendJSON(res, 400, { ok: false, message: 'GitHub 用户名或仓库名格式不正确' }), true;
+    }
+    if (!token && !current.token) {
+      return sendJSON(res, 400, { ok: false, message: '请填写 GitHub Token' }), true;
+    }
+    const next = { owner, repo };
+    if (token) next.token = token;
+    saveGithubPagesConfig(next);
+
+    try {
+      const cfg = githubPagesConfig();
+      const ghUser = await githubPagesApi(cfg, 'GET', '/user');
+      await ensureGithubPages(cfg);
+      migratePagesToGithub().catch((e) => appendCrashLog('pages-github-migration', e));
+      return sendJSON(res, 200, {
+        ok: true,
+        config: githubPagesPublicConfig(user),
+        githubLogin: ghUser.login || '',
+        message: 'Token 有效，Pages 仓库已准备好；已有页面将在后台继续发布。'
+      }), true;
+    } catch (e) {
+      return sendJSON(res, 400, {
+        ok: false,
+        config: githubPagesPublicConfig(user),
+        message: '保存失败：' + String(e.message || e).slice(0, 180)
+      }), true;
+    }
+  }
+
   /* 列表 */
   if (pathname === '/api/pages' && req.method === 'GET') {
     if (!Array.isArray(db.pages)) db.pages = [];
@@ -7021,12 +7148,66 @@ async function handlePagesApi(req, res, pathname) {
         page.remoteUrl = remote.url;
         page.remote = remote;
         saveDB();
+      } else if (remote && remote.reason === 'no-token') {
+        page.remote = {
+          published: false,
+          code: 'token_required',
+          error: '未配置 GitHub Token；本机 Page 已保存'
+        };
+        saveDB();
       }
     } catch (e) {
       page.remote = { published: false, error: String(e.message || e).slice(0, 220) };
       saveDB();
     }
     return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
+  }
+
+  const publishMatch = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32}|\d{1,10})\/publish$/i);
+  if (publishMatch && req.method === 'POST') {
+    const page = (db.pages || []).find((p) => p.id === publishMatch[1]);
+    if (!page) return sendJSON(res, 404, { ok: false, message: '页面不存在' }), true;
+    if (page.ownerId !== user.id && user.role !== 'admin') {
+      return sendJSON(res, 403, { ok: false, message: '无权操作该页面' }), true;
+    }
+    if (!hit('pages:publish:' + user.id + ':' + page.id, 12, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '发布重试太频繁，请稍后再试' }), true;
+    }
+    if (!fs.existsSync(path.join(pageDir(page.id), 'index.html'))) {
+      return sendJSON(res, 400, { ok: false, message: '缺少 index.html，不能发布到 GitHub Pages' }), true;
+    }
+    try {
+      const remote = await publishPageToGithub(page.id);
+      if (remote && remote.reason === 'no-token') {
+        page.remote = {
+          published: false,
+          code: 'token_required',
+          error: '未配置 GitHub Token；本机文件已保存'
+        };
+        saveDB();
+        return sendJSON(res, 400, {
+          ok: false,
+          code: 'token_required',
+          page: pagePublicView(page),
+          message: '请先填写 GitHub Token，再发布公网地址'
+        }), true;
+      }
+      page.remoteUrl = remote.url;
+      page.remote = remote;
+      saveDB();
+      return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
+    } catch (e) {
+      page.remote = Object.assign({}, page.remote || {}, {
+        published: false,
+        error: String(e.message || e).slice(0, 220)
+      });
+      saveDB();
+      return sendJSON(res, 502, {
+        ok: false,
+        page: pagePublicView(page),
+        message: 'GitHub 发布失败：' + String(e.message || e).slice(0, 180)
+      }), true;
+    }
   }
 
   const m = pathname.match(/^\/api\/pages\/([a-f0-9]{8,32}|\d{1,10})$/i);
@@ -7360,6 +7541,7 @@ server.listen(PORT, () => {
   console.log(`GameHub v2 已启动： http://localhost:${PORT}`);
   try { fs.appendFileSync(BOOT_LOG, '[' + new Date().toISOString() + '] listening on ' + PORT + '\n'); } catch (e) {}
   safeTask(maintenance, 'maintenance')();
+  try { migrateGithubPagesTokenAtRest(); } catch (e) {}
   setTimeout(safeTask(migratePagesToGithub, 'pages-github-migration'), 8000).unref();
   setTimeout(safeTask(runLinkCheck, 'linkcheck'), 15000);
   setInterval(safeTask(maintenance, 'maintenance'), 3600e3).unref();

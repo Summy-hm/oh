@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 33：v3.4.7 Pages 自动发布 GitHub 固定公网地址，帽子云 Hub 关闭期默认不重试外网同步。
+        // versionCode 34：v3.4.8 Pages Token 首次由管理员填写并加密保存在本机，安装包不再内置凭据。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 33
-        versionName "3.4.7"
+        versionCode 34
+        versionName "3.4.8"
 
         ndk {
             abiFilters 'arm64-v8a'

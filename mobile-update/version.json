@@ -1,7 +1,7 @@
 {
-  "version": "3.4.7",
+  "version": "3.4.8",
   "package": "gamehub-package.json",
-  "sha256": "9b854466ecbced7ad9816d4a34b249712ee93285caa8b536878d333a4ec7778c",
-  "notes": "v3.4.7：Pages 自动发布到 GitHub 固定地址 /gamehubplay/pages/<id>/；帽子云线上端暂停后移除旧域名默认公网基址，同步默认关闭以避免无效重试。",
-  "publishedAt": "2027-01-02T03:58:58Z"
+  "sha256": "f5c4816bc50af5c4068ee82c60609552ffbe59a28d18ccf18ca35ac3baf1c1ae",
+  "notes": "v3.4.8：Pages 区分本机链接与 GitHub 公网链接，支持失败重试；Token 首次由管理员填写并使用本机密钥加密保存，安装包和热更包不再内置 Token。",
+  "publishedAt": "2027-01-02T04:42:36Z"
 }
