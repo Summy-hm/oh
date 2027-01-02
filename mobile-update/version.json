@@ -1,7 +1,7 @@
 {
-  "version": "3.6.1",
+  "version": "3.6.2",
   "package": "gamehub-package.json",
-  "sha256": "e0a6c8c35f663662d063a150c9a812c4e0622c547304f3f97b4215aa15f07a83",
-  "notes": "v3.6.1/code48：修复手机端桌面视口缩放与 WebView 软件渲染卡顿；设备管理仅管理员可用。",
-  "publishedAt": "2027-01-02T08:28:15Z"
+  "sha256": "fb6ed4031b3728ee933eea2ccf1823bd007674a4c1708e44369330d968b7db70",
+  "notes": "v3.6.2/code49：恢复手机端 1280 桌面宽度整体缩放显示；保留硬件渲染与管理员设备权限修复。",
+  "publishedAt": "2027-01-02T08:37:04Z"
 }
