@@ -13,10 +13,10 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 30：v3.4.4 修复上传成功交互、Pages/临时公网链接与扫码登录授权。
+        // versionCode 32：v3.4.6 降低扫码/同步开销，同步改为默认公网 Hub 与共享令牌。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 30
-        versionName "3.4.4"
+        versionCode 32
+        versionName "3.4.6"
 
         ndk {
             abiFilters 'arm64-v8a'

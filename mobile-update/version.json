@@ -1,7 +1,7 @@
 {
-  "version": "3.4.5",
+  "version": "3.4.6",
   "package": "gamehub-package.json",
-  "sha256": "202cbb1a3c06d9caee24e3ebecba2432bbf77474e2cef22e6b8c7a36b7fba0cf",
-  "notes": "v3.4.5：强化 Android 相机权限申请、系统设置直达与图片识别兜底；修复同版本热更不重复下发导致旧扫码页残留。",
-  "publishedAt": "2027-01-02T02:42:58Z"
+  "sha256": "246e9a09a0ab691a291e84dcd3125f2b6703c32655664d916fc4f2b7d0b7d552",
+  "notes": "v3.4.6：降低扫码识别频率与分辨率，同步文件哈希缓存并限制读取触发频率；默认使用公网 Hub 和内置同步令牌，移除短信与同步手工配置面板。",
+  "publishedAt": "2027-01-02T03:13:08Z"
 }

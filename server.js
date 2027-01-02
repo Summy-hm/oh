@@ -1004,13 +1004,19 @@ function readBody(req, limit = 1024 * 512) {
 const SYNC_CONFIG_FILE = path.join(DATA_DIR, 'sync.json');
 const SYNC_COLLECTIONS = ['users', 'games', 'pages', 'orgs', 'pulls', 'reports', 'regCodes'];
 const SYNC_FILE_DIRS = ['uploads', 'files', 'blob', 'pages'];
-const SYNC_INTERVAL_MS = 25000;
+const SYNC_INTERVAL_MS = 30000;
+const SYNC_READ_MIN_MS = 15000;
+const SYNC_FILE_RESCAN_MS = 120000;
 let syncConfigCache = null;
 let syncBaseline = null;
 let syncApplying = false;
 let syncBusy = false;
 let syncPushTimer = null;
 let syncReadTimer = null;
+let lastReadSyncAt = 0;
+let lastFileSyncAt = 0;
+let fileSyncDirty = true;
+const syncFileHashCache = new Map();
 const syncStatus = { running: false, lastOkAt: '', lastError: '', lastResult: null };
 
 function cloneSyncValue(value) {
@@ -1021,32 +1027,51 @@ function syncHash(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+const DEFAULT_SYNC_HUB = process.env.GAMEHUB_SYNC_URL ||
+  process.env.PUBLIC_BASE_URL ||
+  process.env.GAMEHUB_PUBLIC_URL ||
+  'https://gamehub-10g3r3iy.maozi.io';
+const DEFAULT_SYNC_TOKEN = process.env.GAMEHUB_SYNC_TOKEN ||
+  'ghsync_b10eada9b3f43454dda786';
+
 function defaultSyncConfig() {
   return {
-    enabled: false,
-    hubUrl: process.env.GAMEHUB_SYNC_URL || 'https://gamehub-10g3r3iy.maozi.io',
-    token: process.env.GAMEHUB_SYNC_TOKEN || '',
+    enabled: process.env.GAMEHUB_SYNC_DISABLED !== '1',
+    hubUrl: DEFAULT_SYNC_HUB,
+    token: DEFAULT_SYNC_TOKEN,
     nodeId: 'node-' + crypto.randomBytes(6).toString('hex'),
-    intervalSec: 25
+    intervalSec: 30
   };
 }
 
 function syncConfig() {
   if (syncConfigCache) return syncConfigCache;
-  let cfg = defaultSyncConfig();
+  const defaults = defaultSyncConfig();
+  let saved = {};
   try {
     if (fs.existsSync(SYNC_CONFIG_FILE)) {
-      cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf8')));
+      saved = JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf8'));
     }
   } catch (e) {}
-  if (!cfg.nodeId) cfg.nodeId = defaultSyncConfig().nodeId;
+  // v3.4.6 起同步面板改为零配置：Hub 与共享令牌由版本统一兜底，
+  // 只保留每个节点自己的 nodeId，避免各端保存了不同 token 导致 401。
+  const cfg = Object.assign({}, defaults, saved, {
+    enabled: defaults.enabled,
+    hubUrl: defaults.hubUrl,
+    token: defaults.token,
+    intervalSec: defaults.intervalSec
+  });
+  if (!cfg.nodeId) cfg.nodeId = defaults.nodeId;
   syncConfigCache = cfg;
   return cfg;
 }
 
 function saveSyncConfig(next) {
   const cfg = Object.assign(syncConfig(), next || {});
-  cfg.intervalSec = Math.max(10, Math.min(300, Number(cfg.intervalSec) || 25));
+  cfg.enabled = defaultSyncConfig().enabled;
+  cfg.hubUrl = DEFAULT_SYNC_HUB;
+  cfg.token = DEFAULT_SYNC_TOKEN;
+  cfg.intervalSec = 30;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(SYNC_CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
   try { fs.chmodSync(SYNC_CONFIG_FILE, 0o600); } catch (e) {}
@@ -1230,7 +1255,15 @@ function listSyncFiles() {
       else if (ent.isFile()) {
         try {
           const st = fs.statSync(abs);
-          out.push({ path: rel, size: st.size, sha256: hashFileSync(abs) });
+          const cached = syncFileHashCache.get(rel);
+          let sha256;
+          if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+            sha256 = cached.sha256;
+          } else {
+            sha256 = hashFileSync(abs);
+            syncFileHashCache.set(rel, { size: st.size, mtimeMs: st.mtimeMs, sha256 });
+          }
+          out.push({ path: rel, size: st.size, sha256 });
         } catch (e) {}
       }
     }
@@ -1325,6 +1358,10 @@ async function syncFilesWithHub(base, token) {
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs + '.sync-tmp', down.buffer);
     fs.renameSync(abs + '.sync-tmp', abs);
+    try {
+      const st = fs.statSync(abs);
+      syncFileHashCache.set(remote.path, { size: st.size, mtimeMs: st.mtimeMs, sha256: remote.sha256 });
+    } catch (e) {}
     result.downloaded += 1;
   }
   return result;
@@ -1356,7 +1393,13 @@ async function runSync(manual) {
     if (push.status !== 200 || !push.json || !push.json.ok) {
       throw new Error((push.json && push.json.message) || ('推送同步数据失败 HTTP ' + push.status));
     }
-    const files = await syncFilesWithHub(base, cfg.token);
+    const shouldSyncFiles = manual || fileSyncDirty || Date.now() - lastFileSyncAt > SYNC_FILE_RESCAN_MS;
+    let files = { uploaded: 0, downloaded: 0, skipped: 0, throttled: true };
+    if (shouldSyncFiles) {
+      files = await syncFilesWithHub(base, cfg.token);
+      lastFileSyncAt = Date.now();
+      fileSyncDirty = false;
+    }
     syncStatus.lastOkAt = new Date().toISOString();
     syncStatus.lastResult = {
       ms: Date.now() - started,
@@ -1389,9 +1432,13 @@ function scheduleSyncOnRead(pathname) {
   if (!cfg.enabled) return;
   const p = String(pathname || '');
   if (p.startsWith('/api/sync/') || p.startsWith('/api/admin/sync')) return;
+  const now = Date.now();
+  if (now - lastReadSyncAt < SYNC_READ_MIN_MS) return;
   clearTimeout(syncReadTimer);
   syncReadTimer = setTimeout(() => {
-    if (!syncBusy) runSync(false).catch(() => {});
+    if (syncBusy) return;
+    lastReadSyncAt = Date.now();
+    runSync(false).catch(() => {});
   }, 1200);
 }
 
@@ -2405,7 +2452,7 @@ async function sendAliyunSms(cfg, phone, code) {
 async function sendSmsCode(phone, code, purpose) {
   const cfg = smsConfig();
   if (!smsReady(cfg)) {
-    const err = new Error('短信通道尚未配置：管理员请在「我的 → 账号与安全 → 短信发送配置」填写短信服务参数；验证码不会显示在页面或接口中。');
+    const err = new Error('手机号登录/注册暂未开放，请使用邮箱或账号密码。');
     err.code = 'sms_not_configured';
     throw err;
   }
@@ -2480,7 +2527,11 @@ async function handleApi(req, res, pathname) {
   const url = new URL(req.url, 'http://localhost');
   const qp = url.searchParams;
   refreshDB();
-  if (method === 'GET') scheduleSyncOnRead(pathname);
+  if (method === 'GET') {
+    scheduleSyncOnRead(pathname);
+  } else if (!pathname.startsWith('/api/sync/') && !pathname.startsWith('/api/admin/sync')) {
+    fileSyncDirty = true;
+  }
 
   /* 老 ID 兜底：/api/games/<老ID>/... → 307 到当前 ID（307 保持方法与请求体，fetch 透明跟随） */
   const aliasHit = pathname.match(/^\/api\/games\/([^/]+)(\/.*)?$/);

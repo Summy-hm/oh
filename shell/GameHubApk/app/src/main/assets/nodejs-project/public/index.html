@@ -616,12 +616,12 @@
       <form id="authForm" autocomplete="on">
         <div class="seg hidden" id="regTypeRow" data-reg>
           <button class="active" data-rtype="email" type="button">邮箱注册</button>
-          <button data-rtype="phone" type="button">手机号注册</button>
+          <button data-rtype="phone" class="hidden" type="button">手机号注册</button>
           <button data-rtype="password" type="button">账密注册</button>
         </div>
         <div class="seg hidden" id="regContactRow" data-reg>
           <button class="active" data-contact="email" type="button">绑定邮箱</button>
-          <button data-contact="phone" type="button">绑定手机号</button>
+          <button data-contact="phone" class="hidden" type="button">绑定手机号</button>
         </div>
         <div class="seg" id="loginMethodRow">
           <button id="lmPwd" class="active" type="button">账密登录</button>
@@ -722,7 +722,7 @@
         <button class="oauth-btn" data-oauth="gitee" type="button"><b>G</b><span>Gitee 令牌</span></button>
         <button class="oauth-btn" data-oauth="github" type="button"><b>◉</b><span>GitHub 令牌</span></button>
       </div>
-      <button class="phone-toggle" id="phoneToggle" type="button">📱 手机号登录 / 注册</button>
+      <button class="phone-toggle hidden" id="phoneToggle" type="button">📱 手机号登录 / 注册</button>
       <div class="phone-box hidden" id="phoneBox">
         <div class="field">
           <label for="pUsername">用户名</label>
@@ -802,8 +802,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.4.5';
-  const BUILD_TAG = '20270102e';
+  const APP_VERSION = '3.4.6';
+  const BUILD_TAG = '20270102f';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -1112,7 +1112,7 @@
   }
 
   function setRegType(type, contactType) {
-    state.regType = ['email', 'phone', 'password'].includes(type) ? type : (state.regType || 'email');
+    state.regType = ['email', 'password'].includes(type) ? type : (state.regType === 'password' ? 'password' : 'email');
     state.regContact = contactType || state.regContact || 'email';
     document.querySelectorAll('[data-rtype]').forEach((b) => b.classList.toggle('active', b.dataset.rtype === state.regType));
     document.querySelectorAll('[data-contact]').forEach((b) => b.classList.toggle('active', b.dataset.contact === state.regContact));
@@ -2018,7 +2018,7 @@
   /* ---------- 用户二维码 / 扫一扫 / 扫码登录 ---------- */
   let qrLoginTimer = null;
   let scanStream = null;
-  let scanRaf = 0;
+  let scanTimer = 0;
 
   function qrLoginTicketFromText(text) {
     const s = String(text || '').trim();
@@ -2252,7 +2252,8 @@
   }
 
   function stopScanner() {
-    cancelAnimationFrame(scanRaf);
+    clearTimeout(scanTimer);
+    scanTimer = 0;
     if (scanStream) {
       scanStream.getTracks().forEach((t) => t.stop());
       scanStream = null;
@@ -2407,24 +2408,37 @@
       });
     }
 
+    let scanCanvas = null;
+    let scanCtx = null;
     const tick = () => {
+      scanTimer = 0;
       if (!mask.isConnected) return stopScanner();
-      if (video.readyState >= video.HAVE_ENOUGH_DATA && window.jsQR) {
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const code = window.jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
-        if (code && code.data) {
-          stopScanner();
-          if (startBtn) startBtn.textContent = '重新开启摄像头';
-          showScanResult(mask, code.data);
-          return;
+      try {
+        if (video.readyState >= video.HAVE_ENOUGH_DATA && window.jsQR && video.videoWidth > 0) {
+          const vw = video.videoWidth;
+          const vh = video.videoHeight;
+          const outW = 420;
+          const outH = Math.max(1, Math.round(outW * vh / vw));
+          if (!scanCanvas) {
+            scanCanvas = document.createElement('canvas');
+            scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+          }
+          if (scanCanvas.width !== outW || scanCanvas.height !== outH) {
+            scanCanvas.width = outW;
+            scanCanvas.height = outH;
+          }
+          scanCtx.drawImage(video, 0, 0, outW, outH);
+          const image = scanCtx.getImageData(0, 0, outW, outH);
+          const code = window.jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
+          if (code && code.data) {
+            stopScanner();
+            if (startBtn) startBtn.textContent = '重新开启摄像头';
+            showScanResult(mask, code.data);
+            return;
+          }
         }
-      }
-      scanRaf = requestAnimationFrame(tick);
+      } catch (e) {}
+      scanTimer = setTimeout(tick, 220);
     };
 
     async function startCamera() {
@@ -2454,7 +2468,12 @@
         }
         stopScanner();
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
+          video: {
+            facingMode: { ideal: 'environment' },
+            width: { ideal: 640, max: 1280 },
+            height: { ideal: 480, max: 720 },
+            frameRate: { ideal: 15, max: 24 }
+          },
           audio: false
         });
         if (!mask.isConnected) {
@@ -2464,8 +2483,8 @@
         scanStream = stream;
         video.srcObject = stream;
         await video.play();
-        cancelAnimationFrame(scanRaf);
-        scanRaf = requestAnimationFrame(tick);
+        clearTimeout(scanTimer);
+        scanTimer = setTimeout(tick, 120);
         tip.style.color = '#3ddc97';
         tip.textContent = '摄像头已开启，将二维码放入框内；识别成功后会自动停止。';
         if (startBtn) startBtn.textContent = '重新开启摄像头';
@@ -3014,9 +3033,7 @@
     const emailRow = row('邮箱', emailVal ? esc(emailVal) : '未绑定邮箱',
       '<button data-bind-email="1" type="button">' + (emailVal ? '换绑邮箱' : '绑定邮箱') + '</button>');
 
-    const phoneRow = links.phone
-      ? row('手机号', maskPhone(links.phone), '<button class="ghost" data-unbind="phone" type="button">解绑</button>')
-      : row('手机号', '未绑定', '<button data-bind-phone type="button">绑定手机号</button>');
+    const phoneRow = '';
 
     const pRows = ['gitee', 'github'].map((key) => {
       const info = (links.providers || {})[key] || { label: key, ready: true, bound: false };
@@ -3026,9 +3043,7 @@
       return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
     }).join('');
 
-    const adminCfg = me2.role === 'admin'
-      ? smsAdminHTML(links.sms || {}) + syncAdminHTML()
-      : '';
+    const adminCfg = '';
 
     const passwordRow = row(
       '登录密码',
