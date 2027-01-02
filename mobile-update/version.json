@@ -1,7 +1,7 @@
 {
   "version": "3.5.5",
   "package": "gamehub-package.json",
-  "sha256": "499918d78186454f6dfa77534236b6740033da09f2a783ca80f06a979d259518",
-  "notes": "v3.5.5/code43：Pages 元数据即时落盘与磁盘自愈，顶部 Pages 独立页，URL 导入相对资源修复，账号去重统计。",
-  "publishedAt": "2027-01-02T07:28:19Z"
+  "sha256": "424d2ef04d224c1bcf747837931f1538398d62972b92f0aea9ea5e3f494dfac0",
+  "notes": "v3.5.5/code44：降低手机端毛玻璃渲染卡顿；Pages 支持任意文件上传并自动生成下载页；新增管理员用户列表/清理接口。",
+  "publishedAt": "2027-01-02T07:46:52Z"
 }

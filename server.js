@@ -5044,6 +5044,60 @@ async function handleApi(req, res, pathname) {
     });
   }
 
+  if (pathname === '/api/admin/users' && method === 'GET') {
+    const admin = getSessionUser(req);
+    if (!admin || admin.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const users = db.users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      role: u.role || 'user',
+      email: u.email || '',
+      phone: u.phone || '',
+      createdAt: u.createdAt || '',
+      lastSeenAt: u.lastSeenAt || 0,
+      gameCount: db.games.filter((g) => g.ownerId === u.id).length,
+      followerCount: Array.isArray(u.followers) ? u.followers.length : 0,
+      oauth: ['gitee', 'github', 'wechat'].filter((p) => u.oauth && u.oauth[p]).map((p) => ({
+        provider: p,
+        name: u.oauth[p].name || u.oauth[p].login || '',
+        id: String(u.oauth[p].id || '')
+      })),
+      hasPassword: !!u.hash
+    })).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    return sendJSON(res, 200, {
+      ok: true,
+      users,
+      total: users.length,
+      distinctAccounts: distinctAccountCount(db.users)
+    });
+  }
+
+  const adminUserMatch = pathname.match(/^\/api\/admin\/users\/([a-f0-9]{8,32})$/i);
+  if (adminUserMatch && method === 'DELETE') {
+    const admin = getSessionUser(req);
+    if (!admin || admin.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const id = adminUserMatch[1];
+    const target = db.users.find((u) => u.id === id);
+    if (!target) return sendJSON(res, 404, { ok: false, message: '用户不存在' });
+    if (target.id === admin.id) return sendJSON(res, 400, { ok: false, message: '不能删除当前登录的管理员账号' });
+    if (target.role === 'admin' && db.users.filter((u) => u.role === 'admin').length <= 1) {
+      return sendJSON(res, 400, { ok: false, message: '至少保留一个管理员' });
+    }
+    const gameCount = db.games.filter((g) => g.ownerId === id).length;
+    if (gameCount > 0) {
+      return sendJSON(res, 409, { ok: false, message: '该账号下还有 ' + gameCount + ' 个作品，请先转移或删除作品' });
+    }
+    db.users = db.users.filter((u) => u.id !== id);
+    for (const u of db.users) {
+      if (Array.isArray(u.followers)) u.followers = u.followers.filter((x) => x !== id);
+      if (Array.isArray(u.following)) u.following = u.following.filter((x) => x !== id);
+      if (Array.isArray(u.favorites)) u.favorites = u.favorites.filter((x) => x !== id);
+      if (Array.isArray(u.likes)) u.likes = u.likes.filter((x) => x !== id);
+    }
+    flushDB();
+    return sendJSON(res, 200, { ok: true, total: db.users.length, distinctAccounts: distinctAccountCount(db.users) });
+  }
+
   if (pathname === '/api/admin/pending' && method === 'GET') {
     const user = getSessionUser(req);
     if (!user || user.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
@@ -7759,6 +7813,27 @@ function safePageRelPath(rel) {
   return parts.join('/');
 }
 
+function escapePageHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[ch]));
+}
+
+function buildFileListingIndex(fileNames) {
+  const rows = fileNames
+    .filter((rel) => rel && rel.toLowerCase() !== 'index.html')
+    .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+    .map((rel) => {
+      const href = rel.split('/').map(encodeURIComponent).join('/');
+      return '<li><a href="' + href + '">' + escapePageHtml(rel) + '</a></li>';
+    }).join('');
+  return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<title>文件列表</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:860px;margin:40px auto;padding:0 18px;color:#e8eeff;background:#0b1020}' +
+    'h1{font-size:22px}li{margin:10px 0}a{color:#8fb4ff;text-decoration:none;word-break:break-all}a:hover{text-decoration:underline}</style></head>' +
+    '<body><h1>上传文件</h1><ul>' + (rows || '<li>暂无文件</li>') + '</ul></body></html>';
+}
+
 function writePageFiles(id, fileMap) {
   const root = pageDir(id);
   fs.rmSync(root, { recursive: true, force: true });
@@ -7766,6 +7841,7 @@ function writePageFiles(id, fileMap) {
   let count = 0;
   let bytes = 0;
   let hasIndex = false;
+  const written = [];
   for (const [rawRel, buf] of fileMap) {
     const rel = safePageRelPath(rawRel);
     if (!rel || !Buffer.isBuffer(buf) || !buf.length) continue;
@@ -7780,10 +7856,17 @@ function writePageFiles(id, fileMap) {
     }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, buf);
+    written.push(rel);
     if (rel.toLowerCase() === 'index.html') hasIndex = true;
   }
   if (!count) throw new Error('没有可部署的文件');
-  if (!hasIndex) throw new Error('缺少入口 index.html（请确认仓库/压缩包根目录或所选文件夹内有 index.html）');
+  // 普通文件分享/下载也允许：没有网页入口时自动生成文件列表，而不是要求必须有 index.html。
+  if (!hasIndex) {
+    const indexBuf = Buffer.from(buildFileListingIndex(written), 'utf8');
+    fs.writeFileSync(path.join(root, 'index.html'), indexBuf);
+    count += 1;
+    bytes += indexBuf.length;
+  }
   return { fileCount: count, bytes };
 }
 
