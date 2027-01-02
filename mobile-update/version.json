@@ -1,7 +1,7 @@
 {
-  "version": "3.4.3",
+  "version": "3.4.4",
   "package": "gamehub-package.json",
-  "sha256": "4ae74f9e89cf82a81b87bce8d02e288316f9daffb90d736920d010d06afa6624",
-  "notes": "v3.4.3：修复热更静态资源遗漏与版本清单；新增多端 data 同步配置和文件补齐。",
-  "publishedAt": "2027-01-02T01:52:03Z"
+  "sha256": "7370ad4966ae0cc65baf73ba941e92ce158d8256e5913dce1b1d942906058d2f",
+  "notes": "v3.4.4：上传成功后隐藏按钮；扫码先申请摄像头权限；读取数据触发多端同步；Pages/二维码临时地址改用公网基址；新增一次性登录授权扫码。",
+  "publishedAt": "2027-01-02T02:17:26Z"
 }

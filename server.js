@@ -132,7 +132,7 @@ function normalizeGame(g) {
   );
   merged.urls = (merged.urls || []).filter((u) => u && u.url).map((u) => ({
     label: u.label || '链接',
-    url: u.url,
+    url: normalizeSiteUrl(u.url),
     title: u.title || '',
     titleAt: u.titleAt || 0,
     ok: u.ok !== false,
@@ -1010,6 +1010,7 @@ let syncBaseline = null;
 let syncApplying = false;
 let syncBusy = false;
 let syncPushTimer = null;
+let syncReadTimer = null;
 const syncStatus = { running: false, lastOkAt: '', lastError: '', lastResult: null };
 
 function cloneSyncValue(value) {
@@ -1381,6 +1382,19 @@ function scheduleSyncPush() {
   syncPushTimer = setTimeout(() => { runSync(false).catch(() => {}); }, 3000);
 }
 
+/* 页面/接口读取 data 时也触发一次双向同步。
+   一个页面会并发拉多个接口，因此做短防抖，避免每个 GET 都打满 Hub。 */
+function scheduleSyncOnRead(pathname) {
+  const cfg = syncConfig();
+  if (!cfg.enabled) return;
+  const p = String(pathname || '');
+  if (p.startsWith('/api/sync/') || p.startsWith('/api/admin/sync')) return;
+  clearTimeout(syncReadTimer);
+  syncReadTimer = setTimeout(() => {
+    if (!syncBusy) runSync(false).catch(() => {});
+  }, 1200);
+}
+
 setInterval(() => {
   const cfg = syncConfig();
   if (cfg.enabled && !syncBusy) runSync(false).catch(() => {});
@@ -1388,15 +1402,54 @@ setInterval(() => {
 
 const publicUser = (u) => ({ id: u.id, username: u.username, avatar: u.avatar || '', createdAt: u.createdAt });
 
+/* 本机/局域网/帽子云域名只用于服务端自检；写入作品库和返回前端时统一转成根相对路径，
+   避免 APK/EXE 里的 127.0.0.1:3000 被当成对外链接，导致其他设备无法打开 Pages。 */
+const LOCAL_HOST_RE = /^(localhost|127\.|0\.0\.0\.0|::1$|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i;
+const SITE_HOST_RE = /(?:^|\.)maozi\.(?:io|yun|com|cn)$/i;
+
 /* 站内代码作品的入口：/g/<gameId>，相对路径，渲染时按当前主机打开 */
-const INNER_URL_RE = /^\/(?:g|play)\/[A-Za-z0-9_-]+$/;
+const INNER_URL_RE = /^\/(?:g|play)(?:\/|$)/i;
 const isInnerUrl = (u) => INNER_URL_RE.test(String(u || ''));
 /* 上传后得到的站内文件入口（相对路径，不带主机/端口）：/gamehub、/game、/blob、/p */
 const SITE_ASSET_RE = /^\/(?:gamehub|game|blob|p)\/[^\s?#]+$/i;
 const isSiteAssetUrl = (u) => SITE_ASSET_RE.test(String(u || ''));
+/* Pages / 游戏页等由当前 Node 直接提供的路径，也必须保留为根相对路径。 */
+const SITE_PAGE_RE = /^\/(?:pages|gameplay)(?:\/|$)/i;
+const isSitePageUrl = (u) => SITE_PAGE_RE.test(String(u || ''));
+const isLocalSitePath = (u) => isInnerUrl(u) || isSiteAssetUrl(u) || isSitePageUrl(u);
+
+function normalizeSiteUrl(raw) {
+  const original = String(raw || '').trim();
+  if (!original) return original;
+
+  // 注意：本函数会在 loadDB() 归一化存量数据时调用，不能依赖后面才初始化的正则常量。
+  const localHostRe = /^(localhost|127\.|0\.0\.0\.0|::1$|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i;
+  const siteHostRe = /(?:^|\.)maozi\.(?:io|yun|com|cn)$/i;
+  const sitePathRe = /^\/(?:g|play|gameplay|pages|gamehub|game|blob|p)(?:\/|$)/i;
+
+  let parsed;
+  if (/^https?:\/\//i.test(original)) {
+    try { parsed = new URL(original); } catch (e) { return original; }
+    if (!localHostRe.test(parsed.hostname) && !siteHostRe.test(parsed.hostname)) return original;
+  } else if (original.startsWith('/')) {
+    try { parsed = new URL(original, 'http://gamehub.local'); } catch (e) { return original; }
+  } else {
+    return original;
+  }
+
+  let pathname = parsed.pathname || '/';
+  const legacyAsset = pathname.match(/^\/(?:game|blob|p)\/([a-f0-9]{8,32}\.[a-z0-9]{1,8})$/i);
+  if (legacyAsset) pathname = '/gamehub/' + legacyAsset[1];
+
+  if (sitePathRe.test(pathname)) {
+    return pathname + (parsed.search || '') + (parsed.hash || '');
+  }
+  return original;
+}
+
 function absUrl(u) {
-  const str = String(u || '');
-  if (isInnerUrl(str) || isSiteAssetUrl(str)) return 'http://127.0.0.1:' + PORT + str;
+  const str = normalizeSiteUrl(u);
+  if (str.startsWith('/')) return 'http://127.0.0.1:' + PORT + str;
   return str;
 }
 
@@ -1586,11 +1639,13 @@ function parseGamePayload(body, oldGame) {
     });
   }
   for (const item of rawUrls) {
-    const value = String((item && item.url) || '').trim();
+    const rawValue = String((item && item.url) || '').trim();
     const label = String((item && item.label) || '').trim().slice(0, 20);
-    if (!value) continue;
-    if (!isValidUrl(value) && !isInnerUrl(value) && !isSiteAssetUrl(value)) return { error: `网址格式不正确：${value}` };
-    urls.push(Object.assign({ label: label || '链接', url: value, title: '', titleAt: 0, ok: true, failCount: 0, lastCheck: 0, clicks: 0 }, oldTitles[value] || {}));
+    if (!rawValue) continue;
+    const value = normalizeSiteUrl(rawValue);
+    if (!isValidUrl(value) && !isLocalSitePath(value)) return { error: `网址格式不正确：${value}` };
+    const oldMeta = oldTitles[rawValue] || oldTitles[value] || {};
+    urls.push(Object.assign({ label: label || '链接', url: value, title: '', titleAt: 0, ok: true, failCount: 0, lastCheck: 0, clicks: 0 }, oldMeta));
   }
   if (!urls.length && !code.trim()) return { error: '至少填写一个游戏网址，或者写点代码' };
   if (urls.length > MAX_URLS) return { error: '最多添加 ' + MAX_URLS + ' 个网址' };
@@ -2252,7 +2307,8 @@ async function sendEmailCode(email, code, purpose, cfg) {
 }
 
 const PHONE_CODES = new Map();  // phone -> { code, exp, username, tries }
-const QR_LOGIN = new Map();     // 一次性扫码登录票据
+const QR_LOGIN = new Map();     // 标准扫码登录请求：新设备出码，已登录设备确认
+const QR_GRANT = new Map();     // 已登录设备主动生成的短时效登录授权码，扫码后一次性换会话
 const USER_QR = new Map();      // 一次性个人二维码票据
 const USER_QR_LATEST = new Map(); // userId -> ticket
 const PHONE_RE = /^1[3-9]\d{9}$/;
@@ -2424,6 +2480,7 @@ async function handleApi(req, res, pathname) {
   const url = new URL(req.url, 'http://localhost');
   const qp = url.searchParams;
   refreshDB();
+  if (method === 'GET') scheduleSyncOnRead(pathname);
 
   /* 老 ID 兜底：/api/games/<老ID>/... → 307 到当前 ID（307 保持方法与请求体，fetch 透明跟随） */
   const aliasHit = pathname.match(/^\/api\/games\/([^/]+)(\/.*)?$/);
@@ -3766,6 +3823,62 @@ async function handleApi(req, res, pathname) {
     return sendJSON(res, 200, { ok: true });
   }
 
+  /* ==================== 登录授权码（账号持有者主动出码，新设备扫码直接换会话） ==================== */
+  if (pathname === '/api/qr-grant/start' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer) return sendJSON(res, 401, { ok: false, message: '请先登录' });
+    if (!hit('qrgrant:start:' + viewer.id, 20, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '请求太频繁，稍后再试' });
+    }
+    for (const [key, rec] of QR_GRANT) {
+      if (rec.exp < now() || rec.used) QR_GRANT.delete(key);
+    }
+    const ticket = crypto.randomBytes(24).toString('hex');
+    const exp = now() + 2 * 60e3;
+    QR_GRANT.set(ticket, { userId: viewer.id, exp, createdAt: nowISO(), startIp: clientIP(req) });
+    const qrText = 'GHLOGINGRANT:' + ticket;
+    return sendJSON(res, 200, {
+      ok: true,
+      ticket,
+      qrText,
+      url: siteBase(req) + '/#/qr-grant?t=' + ticket,
+      exp,
+      ttlSeconds: 120
+    });
+  }
+
+  if (pathname === '/api/qr-grant/exchange' && method === 'POST') {
+    if (!hit('qrgrant:exchange:' + clientIP(req), 20, 600e3)) {
+      return sendJSON(res, 429, { ok: false, message: '尝试太频繁，稍后再试' });
+    }
+    const body = await readBody(req).catch(() => ({}));
+    const ticket = String(body.ticket || '').trim();
+    const rec = QR_GRANT.get(ticket);
+    if (!rec || rec.exp < now()) {
+      QR_GRANT.delete(ticket);
+      return sendJSON(res, 410, { ok: false, message: '登录二维码已过期，请让账号持有者刷新' });
+    }
+    if (rec.used) {
+      QR_GRANT.delete(ticket);
+      return sendJSON(res, 409, { ok: false, message: '这个登录二维码已经使用过' });
+    }
+    const user = db.users.find((x) => x.id === rec.userId);
+    if (!user) {
+      QR_GRANT.delete(ticket);
+      return sendJSON(res, 410, { ok: false, message: '账号不存在或已被删除' });
+    }
+    // 先标记消费，避免同一二维码并发换出多个会话。
+    rec.used = true;
+    rec.usedAt = nowISO();
+    rec.exchangeIp = clientIP(req);
+    QR_GRANT.delete(ticket);
+    user.lastLoginAt = now();
+    saveDB();
+    return sendJSON(res, 200, { ok: true, user: publicUser(user) }, {
+      'Set-Cookie': sessionCookie(req, createSessionToken(user.id), SESSION_TTL / 1000)
+    });
+  }
+
   if (pathname === '/api/login' && method === 'POST') {
     if (!hit('login:' + clientIP(req), 12, 600e3)) return sendJSON(res, 429, { ok: false, message: '尝试过于频繁，请 10 分钟后再试' });
     const body = await readBody(req);
@@ -3995,6 +4108,7 @@ async function handleApi(req, res, pathname) {
     db.games.forEach((g) => (g.tags || []).forEach((t) => { tags[t] = (tags[t] || 0) + 1; }));
     return sendJSON(res, 200, {
       ok: true,
+      publicBase: siteBase(req),
       categories: CATEGORIES,
       statuses: STATUSES,
       adminsOnline: presenceSnapshot().onlineAdmins,
@@ -4100,7 +4214,7 @@ async function handleApi(req, res, pathname) {
         pendingSince: g.pendingSince || 0,
         pendingChanges: g.pendingChanges || [],
         isUpdate: (g.revisions || []).length > 0,
-        urls: (g.urls || []).map((u) => ({ label: u.label, url: u.url, ok: u.ok })),
+        urls: (g.urls || []).map((u) => ({ label: u.label, url: normalizeSiteUrl(u.url), ok: u.ok })),
         screenshots: (g.screenshots || []).slice(0, 3),
         linkCheck: g.linkCheck || null,
         createdAt: g.createdAt
@@ -4686,7 +4800,7 @@ async function handleApi(req, res, pathname) {
       }
       return sendJSON(res, 200, {
         ok: true, id: game.id, title: game.title, version: game.version || '',
-        urls: game.urls.map((u) => ({ label: u.label, url: u.url })), code: game.code || '',
+        urls: game.urls.map((u) => ({ label: u.label, url: normalizeSiteUrl(u.url) })), code: game.code || '',
         updatedAt: game.updatedAt
       });
     }
@@ -4874,14 +4988,17 @@ async function handleApi(req, res, pathname) {
           videoUrl: game.videoUrl,
           code: isOwner || (viewer && viewer.role === 'admin') ? (game.code || '') : '',
           screenshots: game.screenshots || [],
-          urls: game.urls.map((u) => ({
-            label: u.label,
-            title: u.title || u.label || hostOf(u.url) || '游戏入口',
-            host: hostOf(u.url),
-            ok: u.ok,
-            clicks: u.clicks || 0,
-            url: u.url
-          })),
+          urls: game.urls.map((u) => {
+            const url = normalizeSiteUrl(u.url);
+            return {
+              label: u.label,
+              title: u.title || u.label || hostOf(url) || '游戏入口',
+              host: hostOf(url),
+              ok: u.ok,
+              clicks: u.clicks || 0,
+              url
+            };
+          }),
           revisions: (game.revisions || []).slice(-5).reverse(),
           version: game.version || '',
           ci: game.ci || null,
@@ -5327,10 +5444,46 @@ const escHTML = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+function isLoopbackOrPrivateHostname(hostname) {
+  const h = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return !h || h === 'localhost' || h === '::1' || h.startsWith('127.') ||
+    h.startsWith('10.') || h.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h);
+}
+
+function configuredPublicBase() {
+  const fromEnv = String(process.env.PUBLIC_BASE_URL || process.env.GAMEHUB_PUBLIC_URL || '').trim();
+  const candidates = [fromEnv];
+  try { candidates.push(syncConfig().hubUrl); } catch (e) {}
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && !isLoopbackOrPrivateHostname(u.hostname)) {
+        return u.origin.replace(/\/$/, '');
+      }
+    } catch (e) {}
+  }
+  return '';
+}
+
 function siteBase(req) {
-  const host = (req && req.headers.host) || ('localhost:' + PORT);
+  const hostHeader = String((req && req.headers.host) || ('localhost:' + PORT));
+  let hostname = hostHeader;
+  try { hostname = new URL('http://' + hostHeader).hostname; } catch (e) {}
+
+  // APK/EXE/本机 Node 收到的是 127.0.0.1 或局域网 Host；二维码必须给其他设备/机房公网服务访问。
+  // 帽子云等反向代理过来的公网请求仍优先使用当前转发域名，支持自定义域名。
+  if (isLoopbackOrPrivateHostname(hostname)) {
+    const publicBase = configuredPublicBase();
+    if (publicBase) return publicBase;
+  }
+  if (process.env.PUBLIC_BASE_URL || process.env.GAMEHUB_PUBLIC_URL) {
+    const forced = configuredPublicBase();
+    if (forced) return forced;
+  }
   const proto = String((req && req.headers['x-forwarded-proto']) || 'https').split(',')[0].trim();
-  return proto + '://' + host;
+  return proto + '://' + hostHeader;
 }
 
 const SSR_CSS = [
@@ -6246,36 +6399,15 @@ loadDB();
   if (changed) saveDB();
 })();
 
-/* 上传入口归一：去掉 http://127.0.0.1:port 等主机前缀，/game /blob /p 统一为 /gamehub/<文件> */
+/* 旧入口归一：去掉本机/局域网/帽子云主机前缀，/game /blob /p 统一为 /gamehub/<文件>，
+   /pages、/gameplay、/play、/g 等站内路径保留为根相对路径。 */
 (function migrateAssetUrls() {
-  const fileRe = /^\/(?:game|blob|p)\/([a-f0-9]{8,32}\.[a-z0-9]{1,8})$/i;
   let changed = 0;
-  const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|::1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/i;
-  const normalize = (raw) => {
-    const s = String(raw || '');
-    if (!s) return null;
-    let pathname = s;
-    if (/^https?:\/\//i.test(s)) {
-      let u;
-      try { u = new URL(s); } catch (e) { return null; }
-      // 只归一化指向本机 / 局域网 / 本站帽子云域名的旧地址，外部游戏网址原样保留
-      // 不再读取 PUBLIC_HOST 等公网域名环境变量：仅归一本机/局域网/帽子云旧地址，
-      // 域名随当前反向代理或帽子云入口自适应；新上传链接本身就是根相对路径。
-      const knownHost = LOCAL_HOST_RE.test(u.hostname)
-        || /(^|\.)maozi\.(io|yun|com|cn)$/i.test(u.hostname);
-      if (!knownHost) return null;
-      pathname = u.pathname;
-    }
-    const m = pathname.match(fileRe);
-    if (!m) return null;
-    const next = '/gamehub/' + m[1];
-    return next === s ? null : next;
-  };
   (db.games || []).forEach((g) => (g.urls || []).forEach((u) => {
-    const n = normalize(u.url);
-    if (n) { u.url = n; changed += 1; }
+    const next = normalizeSiteUrl(u.url);
+    if (next && next !== u.url) { u.url = next; changed += 1; }
   }));
-  if (changed) { saveDB(); console.log('[migrate] 归一化上传入口 ' + changed + ' 条 -> /gamehub/'); }
+  if (changed) { saveDB(); console.log('[migrate] 归一化站内入口 ' + changed + ' 条为根相对路径'); }
 })();
 
 ensureBuiltinAdmin();

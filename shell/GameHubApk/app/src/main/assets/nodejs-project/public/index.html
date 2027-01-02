@@ -742,10 +742,11 @@
         <button class="btn btn-primary" id="pLogin" type="button" style="width:100%;padding:12px">登录 / 注册</button>
         <p class="hint" id="pTip">手机号第一次登录会用上面的用户名自动建号，之后只填手机号 + 验证码。</p>
       </div>
-      <button class="phone-toggle" id="qrLoginToggle" type="button">扫码登录（用已登录的手机确认）</button>
+      <button class="phone-toggle" id="qrLoginToggle" type="button">扫码登录（新设备出码，已登录手机确认）</button>
       <div class="phone-box hidden" id="qrLoginBox">
         <div id="qrLoginView" class="qr-box"><p class="hint">正在生成登录二维码…</p></div>
       </div>
+      <button class="phone-toggle" id="authScanGrantBtn" type="button">📷 扫一扫登录授权码</button>
     </div>
   </div>
 </div>
@@ -801,8 +802,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.4.3';
-  const BUILD_TAG = '20270102b';
+  const APP_VERSION = '3.4.4';
+  const BUILD_TAG = '20270102c';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -2024,8 +2025,18 @@
     let m = s.match(/^GHLOGIN:([a-f0-9]{16,128})$/i);
     if (m) return m[1];
     m = s.match(/[#?]t=([a-f0-9]{16,128})(?:&|$)/i);
-    if (m && /qr-login|login/i.test(s)) return m[1];
+    if (m && /qr-login|login/i.test(s) && !/qr-grant/i.test(s)) return m[1];
     return '';
+  }
+
+  function qrGrantTicketFromText(text) {
+    const s = String(text || '').trim();
+    let m = s.match(/^GHLOGINGRANT:([a-f0-9]{16,128})$/i);
+    if (m) return m[1];
+    m = s.match(/qr-grant\?t=([a-f0-9]{16,128})(?:&|$)/i);
+    if (m) return m[1];
+    m = s.match(/[?&]grant=([a-f0-9]{16,128})(?:&|$)/i);
+    return m ? m[1] : '';
   }
 
   function userQrTicketFromText(text) {
@@ -2250,9 +2261,27 @@
 
   function showScanResult(mask, text) {
     const box = mask.querySelector('#scanResult');
+    const grantTicket = qrGrantTicketFromText(text);
     const loginTicket = qrLoginTicketFromText(text);
     const userQrTicket = userQrTicketFromText(text);
     const uid = userIdFromQrText(text);
+    if (grantTicket) {
+      box.innerHTML = '<p>识别到一次性登录授权码，正在登录…</p>';
+      exchangeQrGrant(grantTicket).then(() => {
+        mask.remove();
+        toast('扫码登录成功', 'ok');
+      }).catch((err) => {
+        box.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>' +
+          '<button class="mini" id="scanGrantRetry" type="button">重新扫码</button>';
+        const retry = box.querySelector('#scanGrantRetry');
+        if (retry) retry.addEventListener('click', () => {
+          box.innerHTML = '';
+          const startBtn = mask.querySelector('#scanStartBtn');
+          if (startBtn) startBtn.click();
+        });
+      });
+      return;
+    }
     if (userQrTicket) {
       box.innerHTML = '<p>正在读取一次性用户二维码…</p>';
       api('/api/user-qr/resolve?t=' + encodeURIComponent(userQrTicket), { method: 'GET' }).then((d) => {
@@ -2316,19 +2345,25 @@
     showScanResult(mask, code.data);
   }
 
-  function openScanner() {
-    if (!state.user) {
+  function openScanner(options) {
+    const opts = options || {};
+    if (!state.user && !opts.allowAnonymous) {
       toast('请先登录后再使用扫一扫', 'err');
       return;
     }
-    const mask = qrModal('scanMask', '扫一扫',
+    const mask = qrModal('scanMask', opts.title || '扫一扫',
       '<div class="scan-frame"><video class="scan-video" id="scanVideo" playsinline muted></video></div>' +
-      '<p class="hint" id="scanTip">正在打开摄像头…；也可以拍照或选择二维码图片识别。</p>' +
+      '<button class="btn btn-primary" id="scanStartBtn" type="button" style="width:100%;margin:10px 0 6px">申请摄像头权限并开启</button>' +
+      '<p class="hint" id="scanTip">点击上方按钮后，系统会询问摄像头权限；授权成功后自动开始扫码。也可以拍照或选择二维码图片识别。</p>' +
       '<input type="file" id="scanFile" accept="image/*" capture="environment" style="width:100%;margin:8px 0" />' +
       '<div id="scanResult"></div>' +
       '<div class="bp-acts"><button class="btn btn-ghost" data-qr-close type="button">关闭</button></div>');
     mask.addEventListener('click', (e) => { if (e.target === mask || e.target.hasAttribute('data-qr-close')) stopScanner(); });
     const video = mask.querySelector('#scanVideo');
+    const startBtn = mask.querySelector('#scanStartBtn');
+    const tip = mask.querySelector('#scanTip');
+    let cameraStarting = false;
+
     const tick = () => {
       if (!mask.isConnected) return stopScanner();
       if (video.readyState >= video.HAVE_ENOUGH_DATA && window.jsQR) {
@@ -2341,29 +2376,74 @@
         const code = window.jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
         if (code && code.data) {
           stopScanner();
+          if (startBtn) startBtn.textContent = '重新开启摄像头';
           showScanResult(mask, code.data);
           return;
         }
       }
       scanRaf = requestAnimationFrame(tick);
     };
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.jsQR) {
-      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then((stream) => {
-        if (!mask.isConnected) { stream.getTracks().forEach((t) => t.stop()); return; }
+
+    async function startCamera() {
+      if (cameraStarting) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.jsQR) {
+        if (startBtn) startBtn.disabled = true;
+        tip.textContent = '当前 WebView 不支持网页实时识别，请拍照或选择二维码图片。';
+        return;
+      }
+      cameraStarting = true;
+      if (startBtn) {
+        startBtn.disabled = true;
+        startBtn.textContent = '正在申请权限…';
+      }
+      tip.style.color = '#8b98b7';
+      tip.textContent = '请在系统弹窗中允许使用摄像头；授权成功后会自动打开预览。';
+      try {
+        stopScanner();
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false
+        });
+        if (!mask.isConnected) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         scanStream = stream;
         video.srcObject = stream;
-        video.play().then(tick).catch(() => {
-          mask.querySelector('#scanTip').textContent = '摄像头打开失败，可选择二维码图片识别。';
-        });
-      }).catch(() => {
-        mask.querySelector('#scanTip').textContent = '无法直接打开摄像头（需 HTTPS/本机地址和权限），可拍照或选择图片识别。';
-      });
-    } else {
-      mask.querySelector('#scanTip').textContent = '当前浏览器不支持实时识别，请拍照或选择二维码图片。';
+        await video.play();
+        cancelAnimationFrame(scanRaf);
+        scanRaf = requestAnimationFrame(tick);
+        tip.style.color = '#3ddc97';
+        tip.textContent = '摄像头已开启，将二维码放入框内；识别成功后会自动停止。';
+        if (startBtn) startBtn.textContent = '重新开启摄像头';
+      } catch (err) {
+        stopScanner();
+        const name = err && err.name;
+        tip.style.color = '#ff8fa4';
+        if (name === 'NotAllowedError' || name === 'SecurityError') {
+          tip.textContent = '摄像头权限未授予。可再次点击按钮申请，或在系统设置中允许 GameHub 使用相机；也可以选择二维码图片识别。';
+        } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+          tip.textContent = '没有找到可用摄像头，可拍照或选择二维码图片识别。';
+        } else {
+          tip.textContent = '摄像头打开失败：' + ((err && err.message) || name || '未知错误') + '。可改用图片识别。';
+        }
+        if (startBtn) startBtn.textContent = '重试摄像头权限';
+      } finally {
+        cameraStarting = false;
+        if (startBtn) startBtn.disabled = false;
+      }
     }
+
+    if (startBtn) startBtn.addEventListener('click', startCamera);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.jsQR) {
+      startBtn.disabled = true;
+      tip.textContent = '当前 WebView 不支持网页实时识别，请拍照或选择二维码图片。';
+    }
+
     mask.querySelector('#scanFile').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
+      stopScanner();
       try { await scanImageFile(file, mask); }
       catch (err) { mask.querySelector('#scanResult').innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>'; }
     });
@@ -2371,6 +2451,14 @@
 
   async function confirmQrLoginTicket(ticket) {
     return api('/api/qr-login/confirm', { method: 'POST', body: { ticket } });
+  }
+
+  async function exchangeQrGrant(ticket) {
+    const d = await api('/api/qr-grant/exchange', { method: 'POST', body: { ticket } });
+    if (!d.user) throw new Error('登录成功但没有返回用户信息');
+    state.user = d.user;
+    await enterApp();
+    return d;
   }
 
   function qrTicketFromHash() {
@@ -2444,7 +2532,60 @@
     }
   }
 
-  $('scanTopBtn').addEventListener('click', openScanner);
+  let loginGrantTimer = null;
+  function openLoginGrantQR() {
+    if (!state.user) return;
+    if (loginGrantTimer) clearInterval(loginGrantTimer);
+    const mask = qrModal('loginGrantMask', '一次性登录授权码',
+      '<div id="loginGrantView" class="qr-box"><p class="hint">正在生成登录二维码…</p></div>' +
+      '<p class="hint" style="color:#ffd98a;line-height:1.7">这个二维码等于短期登录凭证：只在 2 分钟内有效，被成功扫描登录一次后立即失效。不要公开发到群里。</p>' +
+      '<div class="bp-acts"><button class="btn btn-ghost" data-qr-close type="button">关闭</button></div>');
+    const view = mask.querySelector('#loginGrantView');
+    mask.addEventListener('click', (e) => {
+      if (e.target === mask || e.target.hasAttribute('data-qr-close')) {
+        if (loginGrantTimer) clearInterval(loginGrantTimer);
+      }
+    });
+
+    async function issue() {
+      if (loginGrantTimer) clearInterval(loginGrantTimer);
+      view.innerHTML = '<p class="hint">正在生成登录二维码…</p>';
+      try {
+        const d = await api('/api/qr-grant/start', { method: 'POST' });
+        const render = () => {
+          const remain = Math.max(0, Math.ceil((d.exp - Date.now()) / 1000));
+          if (!mask.isConnected) { clearInterval(loginGrantTimer); return; }
+          if (remain <= 0) {
+            clearInterval(loginGrantTimer);
+            view.innerHTML = '<p style="color:#ff8fa4">二维码已过期。</p>' +
+              '<button class="btn btn-primary" id="loginGrantRefresh" type="button">重新生成</button>';
+            view.querySelector('#loginGrantRefresh').addEventListener('click', issue);
+            return;
+          }
+          view.innerHTML =
+            '<div class="qr-svg">' + QRCode.svg(d.qrText, { width: 220 }) + '</div>' +
+            '<p class="hint">用另一台设备的登录/注册页点“扫一扫登录授权码”。<br />剩余 <b id="grantRemain">' + remain + '</b> 秒，成功使用一次后失效。</p>' +
+            '<button class="mini" id="loginGrantRefresh" type="button">刷新二维码</button>';
+          view.querySelector('#loginGrantRefresh').addEventListener('click', issue);
+        };
+        render();
+        loginGrantTimer = setInterval(render, 1000);
+      } catch (err) {
+        view.innerHTML = '<p style="color:#ff8fa4">' + esc(err.message) + '</p>' +
+          '<button class="btn btn-primary" id="loginGrantRetry" type="button">重试</button>';
+        view.querySelector('#loginGrantRetry').addEventListener('click', issue);
+      }
+    }
+    issue();
+  }
+
+  $('scanTopBtn').addEventListener('click', () => openScanner());
+  const authScanGrantBtn = $('authScanGrantBtn');
+  if (authScanGrantBtn) {
+    authScanGrantBtn.addEventListener('click', () => {
+      openScanner({ allowAnonymous: true, title: '扫码登录' });
+    });
+  }
   $('qrLoginToggle').addEventListener('click', () => {
     const box = $('qrLoginBox');
     const willOpen = box.classList.contains('hidden');
@@ -2796,7 +2937,7 @@
       '<div class="field" style="margin:8px 0"><label>同步令牌（所有端一致）</label>' +
         '<input id="syncToken" type="text" autocomplete="off" spellcheck="false" placeholder="所有端填写同一串同步令牌；已保存时留空不修改" style="width:100%" /></div>' +
       '<div class="phone-line">' +
-        '<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input id="syncEnabled" type="checkbox" /> 启用自动同步（约 25 秒）</label>' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input id="syncEnabled" type="checkbox" /> 启用自动同步（读取后短防抖触发，另有约 25 秒兜底）</label>' +
         '<input id="syncNodeId" type="text" readonly placeholder="节点 ID" /></div>' +
       '<div style="margin-top:10px">' +
         '<button class="mini" id="saveSyncCfg" type="button">保存同步配置</button> ' +
@@ -3716,6 +3857,7 @@
             '<span>加入于 ' + fmtDate(me.user.createdAt) + '</span>' +
             '<div class="profile-actions">' +
               '<button class="mini" id="myQrBtn" type="button">我的二维码 / ID</button>' +
+              '<button class="mini" id="loginGrantBtn" type="button">登录授权码</button>' +
               '<button class="mini" id="scanProfileBtn" type="button">扫一扫</button>' +
             '</div></div>' +
           '<div class="stats">' +
@@ -3753,8 +3895,10 @@
       bindScanCard();
       const myQrBtn = page.querySelector('#myQrBtn');
       if (myQrBtn) myQrBtn.addEventListener('click', openMyQr);
+      const loginGrantBtn = page.querySelector('#loginGrantBtn');
+      if (loginGrantBtn) loginGrantBtn.addEventListener('click', openLoginGrantQR);
       const scanProfileBtn = page.querySelector('#scanProfileBtn');
-      if (scanProfileBtn) scanProfileBtn.addEventListener('click', openScanner);
+      if (scanProfileBtn) scanProfileBtn.addEventListener('click', () => openScanner());
       const box = $('meBox');
       if (tab === 'favs') {
         const data = await api('/api/games?favorites=1&pageSize=48');
@@ -3829,7 +3973,8 @@
 
     const rows = pages.map((p) => {
       const directUrl = p.directUrl || ('/pages/' + p.id + '/');
-      const absUrl = location.origin + directUrl;
+      const publicOrigin = String(state.meta.publicBase || location.origin).replace(/\/$/, '');
+      const absUrl = publicOrigin + directUrl;
       const srcText = p.source.type === 'repo'
         ? '仓库 ' + esc(p.source.repoUrl || '') + (p.source.branch ? ' @' + esc(p.source.branch) : '')
         : '本地上传';
@@ -4884,7 +5029,7 @@
                 '<button class="mini" id="codeFull" type="button">⛶ 新窗口</button>' +
                 '<button class="btn btn-primary ide-up" id="codeUpload" type="button">⬆ 上传到 GameHub</button>' +
               '</div>' +
-              '<p class="counter" style="margin:8px 0 0">选中一个文件或文件夹后上传，会自动切到「网址」页并把入口填好，形如 <b>/blob/8位ID.后缀</b>。上传文件夹时以 index.html 为入口，里面的相对引用会自动换成直链。</p>' +
+              '<p class="counter" id="codeUploadMsg" style="margin:8px 0 0">选中一个文件或文件夹后上传，入口会在后台填到「网址」页；上传后不会强制离开代码页，可点“查看入口”核对。上传文件夹时以 index.html 为入口，里面的相对引用会自动换成直链。</p>' +
             '</div>' +
           '</div>' +
         '</div>' +
@@ -5082,6 +5227,22 @@
     let uploaded = false;
     const openDirs = new Set();
 
+    function markUploadDirty() {
+      if (!uploaded) return;
+      uploaded = false;
+      const uploadBtn = $('codeUpload');
+      if (uploadBtn) {
+        uploadBtn.classList.remove('hidden');
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = '⬆ 重新上传';
+      }
+      const uploadMsg = $('codeUploadMsg');
+      if (uploadMsg) {
+        uploadMsg.style.color = '#ffd98a';
+        uploadMsg.textContent = '上传后又有修改，需要重新上传，网址页里的入口仍指向上一次成功版本。';
+      }
+    }
+
     const TEXT_EXT = /\.(html?|js|mjs|css|json|txt|md|svg|csv)$/i;
     const MIME_BY_EXT = {
       html: 'text/html; charset=utf-8', htm: 'text/html; charset=utf-8',
@@ -5206,6 +5367,7 @@
       if (!/\.[A-Za-z0-9]{1,8}$/.test(path)) path += '.html';
       ensureDirs(path);
       tree.push({ path, content: '', file: null });
+      markUploadDirty();
       openFile(path);
       toast('已新建 ' + path, 'ok');
     });
@@ -5221,7 +5383,7 @@
       renderTree();
     });
 
-    codeEl.addEventListener('input', () => { syncActive(); updateCodeInfo(); });
+    codeEl.addEventListener('input', () => { markUploadDirty(); syncActive(); updateCodeInfo(); });
     codeEl.addEventListener('keydown', (e) => {
       if (e.key !== 'Tab') return;
       e.preventDefault();
@@ -5229,6 +5391,7 @@
       const end = codeEl.selectionEnd;
       codeEl.value = codeEl.value.slice(0, start) + '  ' + codeEl.value.slice(end);
       codeEl.selectionStart = codeEl.selectionEnd = start + 2;
+      markUploadDirty();
       syncActive();
       updateCodeInfo();
     });
@@ -5253,6 +5416,7 @@
         if (!paths[i]) continue;
         await addLocalFile(list[i], paths[i]);
       }
+      markUploadDirty();
       const first = paths.find((p) => /\.html?$/i.test(p)) || paths[0];
       if (first) openFile(first);
       toast('已导入 ' + list.length + ' 个文件', 'ok');
@@ -5276,6 +5440,7 @@
       const item = byPath('index.html');
       if (item) { item.content = CODE_TEMPLATES[key] || ''; item.file = null; }
       else tree.push({ path: 'index.html', content: CODE_TEMPLATES[key] || '', file: null });
+      markUploadDirty();
       $('codeTpl').value = '';
       openFile('index.html');
       toast('模板已载入 index.html，点「预览」看看', 'ok');
@@ -5378,7 +5543,12 @@
       if (!list.length) return toast('先在左边选一个文件或文件夹', 'err');
       if (list.length > 40) return toast('一次最多 40 个文件', 'err');
       const btn = $('codeUpload');
+      const uploadMsg = $('codeUploadMsg');
       btn.disabled = true;
+      if (uploadMsg) {
+        uploadMsg.style.color = '#8b98b7';
+        uploadMsg.textContent = '准备上传…';
+      }
       const map = {};
       const results = [];
       let done = 0;
@@ -5406,13 +5576,26 @@
         const entry = pickEntry(results);
         fillEntry(entry.url, entry.path.split('/').pop().replace(/\.[^.]+$/, ''));
         uploaded = true;
-        setTab('link');
-        toast('已上传 ' + results.length + ' 个文件，入口已填好：' + entry.url.replace(/^https?:\/\/[^/]+/, ''), 'ok');
+        const shortUrl = String(entry.url || '').replace(/^https?:\/\/[^/]+/, '');
+        btn.classList.add('hidden');
+        if (uploadMsg) {
+          uploadMsg.style.color = '#3ddc97';
+          uploadMsg.innerHTML = '已上传 ' + results.length + ' 个文件，上传按钮已隐藏；入口已填入「网址」页：<b>' +
+            esc(shortUrl) + '</b> <button class="mini" id="goLinkAfterUpload" type="button">查看入口</button>';
+          const goBtn = uploadMsg.querySelector('#goLinkAfterUpload');
+          if (goBtn) goBtn.addEventListener('click', () => setTab('link'));
+        }
+        toast('已上传 ' + results.length + ' 个文件', 'ok');
       } catch (err) {
+        btn.classList.remove('hidden');
+        if (uploadMsg) {
+          uploadMsg.style.color = '#ff8fa4';
+          uploadMsg.textContent = '上传失败：' + (err.message || '未知错误');
+        }
         toast(err.message || '上传失败', 'err');
       } finally {
         btn.disabled = false;
-        btn.textContent = '⬆ 上传到 GameHub';
+        if (!uploaded) btn.textContent = '⬆ 上传到 GameHub';
       }
     });
 
@@ -5808,6 +5991,13 @@
     const oauthSetupTicket = consumeOauthSetup();
     refreshOauthButtons();
     try {
+      const grantTicket = qrGrantTicketFromText(location.href);
+      if (grantTicket) {
+        try { history.replaceState(null, '', location.pathname); } catch (e) {}
+        await exchangeQrGrant(grantTicket);
+        if (oauthErr) toast(oauthErr, 'err');
+        return;
+      }
       const me = await api('/api/me');
       state.user = me.user;
       state.unread = me.unread || 0;
