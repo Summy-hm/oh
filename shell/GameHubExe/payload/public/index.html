@@ -815,7 +815,7 @@
 
   const $ = (id) => document.getElementById(id);
   const APP_VERSION = '3.5.5';
-  const BUILD_TAG = '20270102j-code42';
+  const BUILD_TAG = '20270102k-code43';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -4231,7 +4231,9 @@
           ? '作品 URL ' + esc(p.source.url || p.source.finalUrl || '')
           : p.source.type === 'code'
             ? '在线代码'
-            : '本地上传';
+            : p.source.type === 'recovered'
+              ? '本机磁盘恢复'
+              : '本地上传';
       return '<tr>' +
         '<td><b>' + esc(p.title) + '</b><div class="hint" style="margin:3px 0 0;word-break:break-all">' +
           srcText + ' · ' + p.fileCount + ' 文件 · ' + (p.bytes / 1024).toFixed(1) + 'KB · ' + esc(ago(p.updatedAt)) +

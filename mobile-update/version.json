@@ -1,7 +1,7 @@
 {
   "version": "3.5.5",
   "package": "gamehub-package.json",
-  "sha256": "00a3b3311984f226ead68283e7eb648f36d399dfa1e22e34b37aa4c078fde0ab",
-  "notes": "v3.5.5/code42：Pages 提升到顶部主导航；修复重启后 Pages 索引丢失；URL 导入相对资源绝对化；覆盖预览。",
-  "publishedAt": "2027-01-02T07:19:07Z"
+  "sha256": "499918d78186454f6dfa77534236b6740033da09f2a783ca80f06a979d259518",
+  "notes": "v3.5.5/code43：Pages 元数据即时落盘与磁盘自愈，顶部 Pages 独立页，URL 导入相对资源修复，账号去重统计。",
+  "publishedAt": "2027-01-02T07:28:19Z"
 }

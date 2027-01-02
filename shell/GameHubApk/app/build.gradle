@@ -13,9 +13,9 @@ android {
         // abort 整个进程（Node 尚未启动也会被杀）；低 targetSdk 下同一情况仅 EBUSY。
         // 本应用自分发、不上架，无高 targetSdk 合规强制。
         targetSdk 27
-        // versionCode 42：v3.5.5 全局 Pages Token 供所有用户发布，固定旧 Pages 链接；同步 Token 哈希持久化且轮换后旧 Token 继续有效。
+        // versionCode 43：v3.5.5 全局 Pages Token 供所有用户发布，固定旧 Pages 链接；同步 Token 哈希持久化且轮换后旧 Token 继续有效。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
-        versionCode 42
+        versionCode 43
         versionName "3.5.5"
 
         ndk {

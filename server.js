@@ -7323,12 +7323,42 @@ function readPageMeta(id) {
   return null;
 }
 
+function inspectPageDir(id) {
+  const root = pageDir(id);
+  let fileCount = 0;
+  let bytes = 0;
+  let title = '';
+  let updatedAt = 0;
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const target = path.join(dir, ent.name);
+      if (ent.isDirectory()) { walk(target); continue; }
+      try {
+        const st = fs.statSync(target);
+        fileCount += 1;
+        bytes += st.size;
+        updatedAt = Math.max(updatedAt, st.mtimeMs);
+        if (!title && ent.name.toLowerCase() === 'index.html') {
+          const html = fs.readFileSync(target, 'utf8').slice(0, 200000);
+          title = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '';
+          title = title.replace(/\s+/g, ' ').trim().slice(0, 60);
+        }
+      } catch (e) {}
+    }
+  };
+  try { walk(root); } catch (e) {}
+  return { fileCount, bytes, title, updatedAt };
+}
+
 /* 即使 db.json 被同步覆盖、延迟写丢失或切换数据副本，只要 pages/<id>/ 静态目录还在，
-   就能用目录内 page.json 把 Pages 列表索引恢复回来。 */
+   就能用目录内 page.json 把 Pages 列表索引恢复回来。个人 APK/EXE 只有一个账号时，
+   对没有 page.json 的旧版本页面也按磁盘文件重建索引。 */
 function reconcilePagesFromDisk() {
   if (!Array.isArray(db.pages)) db.pages = [];
+  if (!Array.isArray(db.users)) db.users = [];
   let changed = false;
   const known = new Set(db.pages.map((p) => String(p.id)));
+  const singleLocalOwner = !HUB_SERVER_MODE && db.users.length === 1 ? db.users[0] : null;
   try {
     fs.mkdirSync(PAGES_DIR, { recursive: true });
     for (const id of fs.readdirSync(PAGES_DIR)) {
@@ -7336,8 +7366,32 @@ function reconcilePagesFromDisk() {
       let st;
       try { st = fs.statSync(root); } catch (e) { continue; }
       if (!st.isDirectory() || !fs.existsSync(path.join(root, 'index.html'))) continue;
-      const meta = readPageMeta(id);
+      let meta = readPageMeta(id);
       if (meta && !known.has(String(id))) {
+        if (!db.users.some((u) => String(u.id) === String(meta.ownerId)) && singleLocalOwner) {
+          meta.ownerId = singleLocalOwner.id;
+          meta.ownerName = singleLocalOwner.username;
+        }
+        db.pages.push(meta);
+        known.add(String(id));
+        changed = true;
+      } else if (!meta && !known.has(String(id)) && singleLocalOwner) {
+        const info = inspectPageDir(id);
+        const iso = new Date(info.updatedAt || st.mtimeMs || Date.now()).toISOString();
+        meta = {
+          id: String(id),
+          ownerId: singleLocalOwner.id,
+          ownerName: singleLocalOwner.username,
+          title: info.title || ('恢复的页面 ' + id),
+          source: { type: 'recovered' },
+          fileCount: info.fileCount,
+          bytes: info.bytes,
+          createdAt: iso,
+          updatedAt: iso,
+          recovered: true,
+          remote: { published: false }
+        };
+        writePageMeta(meta);
         db.pages.push(meta);
         known.add(String(id));
         changed = true;
