@@ -802,8 +802,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.4.6';
-  const BUILD_TAG = '20270102f';
+  const APP_VERSION = '3.4.7';
+  const BUILD_TAG = '20270102g';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -4045,16 +4045,18 @@
     const rows = pages.map((p) => {
       const directUrl = p.directUrl || ('/pages/' + p.id + '/');
       const publicOrigin = String(state.meta.publicBase || location.origin).replace(/\/$/, '');
-      const absUrl = publicOrigin + directUrl;
+      const absUrl = p.remoteUrl || (publicOrigin + directUrl);
+      const openUrl = p.remoteUrl || directUrl;
       const srcText = p.source.type === 'repo'
         ? '仓库 ' + esc(p.source.repoUrl || '') + (p.source.branch ? ' @' + esc(p.source.branch) : '')
         : '本地上传';
       return '<tr>' +
         '<td><b>' + esc(p.title) + '</b><div class="hint" style="margin:3px 0 0;word-break:break-all">' +
           srcText + ' · ' + p.fileCount + ' 文件 · ' + (p.bytes / 1024).toFixed(1) + 'KB · ' + esc(ago(p.updatedAt)) +
+          (p.remoteUrl ? ' · <span style="color:#7ee787">GitHub 固定公网</span>' : (p.remoteError ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>' : '')) +
         '</div></td>' +
         '<td class="tok-acts" style="white-space:nowrap">' +
-          '<a class="mini" href="' + esc(directUrl) + '" target="_blank" rel="noopener">打开</a>' +
+          '<a class="mini" href="' + esc(openUrl) + '" target="_blank" rel="noopener">打开</a>' +
           '<button class="mini" data-pg-copy="' + esc(absUrl) + '" type="button">复制链接</button>' +
           '<button class="mini danger" data-pg-del="' + p.id + '" type="button">删除</button>' +
         '</td></tr>';
@@ -4151,8 +4153,14 @@
           body.files = fileMap;
           st.textContent = '正在上传文件…';
         }
-        await api('/api/pages', { method: 'POST', body });
-        toast('Page 已部署');
+        const deployed = await api('/api/pages', { method: 'POST', body });
+        if (deployed.page && deployed.page.remoteUrl) {
+          toast('已发布到 GitHub 固定公网地址');
+        } else if (deployed.page && deployed.page.remoteError) {
+          toast('本机 Page 已保存，GitHub 发布失败：' + deployed.page.remoteError, 'err');
+        } else {
+          toast('Page 已部署');
+        }
         await renderPages(box, me);
       } catch (e) {
         err.textContent = e.message || '部署失败';

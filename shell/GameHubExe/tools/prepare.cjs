@@ -13,6 +13,7 @@ const WIN_VERSION = [VERSION_PARTS[0], VERSION_PARTS[1], VERSION_PARTS[2], VERSI
 const FILES = [
   'server.js',
   'package.json',
+  'pages-secret.generated.js',
   'public/index.html',
   'public/play.html',
   'public/qr.js'

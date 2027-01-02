@@ -1,7 +1,7 @@
 {
-  "version": "3.4.6",
+  "version": "3.4.7",
   "package": "gamehub-package.json",
-  "sha256": "246e9a09a0ab691a291e84dcd3125f2b6703c32655664d916fc4f2b7d0b7d552",
-  "notes": "v3.4.6：降低扫码识别频率与分辨率，同步文件哈希缓存并限制读取触发频率；默认使用公网 Hub 和内置同步令牌，移除短信与同步手工配置面板。",
-  "publishedAt": "2027-01-02T03:13:08Z"
+  "sha256": "9b854466ecbced7ad9816d4a34b249712ee93285caa8b536878d333a4ec7778c",
+  "notes": "v3.4.7：Pages 自动发布到 GitHub 固定地址 /gamehubplay/pages/<id>/；帽子云线上端暂停后不再把失效域名作为默认公网基址，同步默认关闭以避免无效重试。",
+  "publishedAt": "2027-01-02T03:55:07Z"
 }

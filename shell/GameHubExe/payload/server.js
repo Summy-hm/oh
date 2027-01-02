@@ -1030,13 +1030,14 @@ function syncHash(value) {
 const DEFAULT_SYNC_HUB = process.env.GAMEHUB_SYNC_URL ||
   process.env.PUBLIC_BASE_URL ||
   process.env.GAMEHUB_PUBLIC_URL ||
-  'https://gamehub-10g3r3iy.maozi.io';
+  '';
 const DEFAULT_SYNC_TOKEN = process.env.GAMEHUB_SYNC_TOKEN ||
   'ghsync_b10eada9b3f43454dda786';
 
 function defaultSyncConfig() {
   return {
-    enabled: process.env.GAMEHUB_SYNC_DISABLED !== '1',
+    // v3.4.7：帽子云 Hub 暂时下线期间默认不做外网同步重试；需要多端同步时显式设置 GAMEHUB_SYNC_ENABLED=1。
+    enabled: process.env.GAMEHUB_SYNC_ENABLED === '1',
     hubUrl: DEFAULT_SYNC_HUB,
     token: DEFAULT_SYNC_TOKEN,
     nodeId: 'node-' + crypto.randomBytes(6).toString('hex'),
@@ -5505,7 +5506,11 @@ function isLoopbackOrPrivateHostname(hostname) {
 function configuredPublicBase() {
   const fromEnv = String(process.env.PUBLIC_BASE_URL || process.env.GAMEHUB_PUBLIC_URL || '').trim();
   const candidates = [fromEnv];
-  try { candidates.push(syncConfig().hubUrl); } catch (e) {}
+  try {
+    const syncCfg = syncConfig();
+    // 帽子云 Hub 已暂停且同步默认关闭时，不再把失效域名当作 APK 公网基址。
+    if (syncCfg.enabled && syncCfg.hubUrl) candidates.push(syncCfg.hubUrl);
+  } catch (e) {}
   for (const raw of candidates) {
     if (!raw) continue;
     try {
@@ -6508,18 +6513,236 @@ function gameplayPath(p) {
   return '/gameplay/' + ns + '/' + p.id + '/' + encodeURIComponent(pageSlug(p.title)) + '/';
 }
 
+const PAGES_GH_CONFIG_FILE = path.join(DATA_DIR, 'github-pages.json');
+const PAGES_GH_SECRET_FILES = [
+  path.join(DATA_DIR, 'github-pages.secret.json'),
+  path.join(ROOT, 'github-pages.secret.json'),
+  path.join(process.cwd(), 'github-pages.secret.json'),
+  path.join(path.dirname(process.execPath), 'github-pages.secret.json')
+];
+let PAGES_GH_BUNDLED_SECRET = {};
+try { PAGES_GH_BUNDLED_SECRET = require('./pages-secret.generated.js'); } catch (e) {}
+let ghPagesQueue = Promise.resolve();
+let ghPagesEnsurePromise = null;
+
+function readJsonIfExists(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; }
+}
+
+function githubPagesConfig() {
+  const dataCfg = readJsonIfExists(PAGES_GH_CONFIG_FILE);
+  const fileCfg = Object.assign({}, ...PAGES_GH_SECRET_FILES.map(readJsonIfExists));
+  const bundled = PAGES_GH_BUNDLED_SECRET || {};
+  return {
+    owner: process.env.GAMEHUB_GH_PAGES_OWNER || dataCfg.owner || fileCfg.owner || bundled.owner || 'Summy-hm',
+    repo: process.env.GAMEHUB_GH_PAGES_REPO || dataCfg.repo || fileCfg.repo || bundled.repo || 'gamehubplay',
+    branch: process.env.GAMEHUB_GH_PAGES_BRANCH || dataCfg.branch || fileCfg.branch || bundled.branch || 'main',
+    token: process.env.GAMEHUB_GH_PAGES_TOKEN || dataCfg.token || fileCfg.token || bundled.token || ''
+  };
+}
+
+function githubPagesApi(cfg, method, apiPath, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const req = https.request({
+      method,
+      hostname: 'api.github.com',
+      path: apiPath,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: 'Bearer ' + cfg.token,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'GameHub-Pages-Publisher',
+        ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {})
+      },
+      timeout: 120000
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        let json = {};
+        try { json = text ? JSON.parse(text) : {}; } catch (e) {}
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          return reject(new Error('GitHub Pages API HTTP ' + res.statusCode + (json.message ? '：' + json.message : '')));
+        }
+        resolve(json);
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('GitHub Pages 请求超时')));
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function ensureGithubPages(cfg) {
+  if (ghPagesEnsurePromise) return ghPagesEnsurePromise;
+  ghPagesEnsurePromise = (async () => {
+    const repoPath = '/repos/' + encodeURIComponent(cfg.owner) + '/' + encodeURIComponent(cfg.repo);
+    let branch = cfg.branch;
+    try {
+      const repo = await githubPagesApi(cfg, 'GET', repoPath);
+      branch = repo.default_branch || branch;
+    } catch (e) {
+      if (!/HTTP 404/.test(e.message)) throw e;
+      const created = await githubPagesApi(cfg, 'POST', '/user/repos', {
+        name: cfg.repo,
+        description: 'GameHub immutable static Pages',
+        private: false,
+        has_issues: false,
+        has_wiki: false,
+        has_projects: false,
+        auto_init: true
+      });
+      branch = created.default_branch || branch;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    try {
+      await githubPagesApi(cfg, 'POST', repoPath + '/pages', { source: { branch, path: '/' } });
+    } catch (e) {
+      if (!/HTTP 409|already/i.test(e.message)) {
+        // Pages 已开通时 GitHub 可能返回 409；不影响后续 Git 提交。
+      }
+    }
+    return branch;
+  })();
+  return ghPagesEnsurePromise;
+}
+
+function enqueueGithubPages(task) {
+  const run = ghPagesQueue.then(task);
+  ghPagesQueue = run.catch(() => {});
+  return run;
+}
+
+async function publishPageToGithub(pageId) {
+  const cfg = githubPagesConfig();
+  if (!cfg.token) return { skipped: true, reason: 'no-token' };
+  const root = pageDir(pageId);
+  if (!fs.existsSync(path.join(root, 'index.html'))) throw new Error('缺少 index.html，不能发布静态 Pages');
+
+  return enqueueGithubPages(async () => {
+    const branch = await ensureGithubPages(cfg);
+    const repoPath = '/repos/' + encodeURIComponent(cfg.owner) + '/' + encodeURIComponent(cfg.repo);
+    const ref = await githubPagesApi(cfg, 'GET', repoPath + '/git/ref/heads/' + encodeURIComponent(branch));
+    const baseCommitSha = ref.object.sha;
+    const baseCommit = await githubPagesApi(cfg, 'GET', repoPath + '/git/commits/' + baseCommitSha);
+    const baseTreeSha = baseCommit.tree.sha;
+
+    const urlPrefix = '/' + cfg.repo + '/pages/' + pageId + '/';
+    const files = [];
+    const walk = (dir, prefix) => {
+      for (const name of fs.readdirSync(dir)) {
+        const abs = path.join(dir, name);
+        const rel = prefix ? prefix + '/' + name : name;
+        const st = fs.statSync(abs);
+        if (st.isDirectory()) walk(abs, rel);
+        else files.push({ rel, abs });
+      }
+    };
+    walk(root, '');
+
+    const prepareContent = (rel, buf) => {
+      const lower = rel.toLowerCase();
+      if (lower === 'index.html' || lower.endsWith('.html') || lower.endsWith('.htm')) {
+        let html = buf.toString('utf8');
+        if (!/<base\s[^>]*href=/i.test(html)) {
+          const baseTag = '<base href="' + urlPrefix + '">';
+          if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m) => m + baseTag);
+          else html = baseTag + html;
+        }
+        html = html.replace(/\b(href|src)\s*=\s*(["'])\/(?!\/|gamehubplay\/)/gi,
+          (_m, attr, quote) => attr + '=' + quote + urlPrefix);
+        return Buffer.from(html, 'utf8');
+      }
+      if (lower.endsWith('.css')) {
+        let css = buf.toString('utf8');
+        css = css.replace(/url\(\s*(["']?)\/(?!\/|gamehubplay\/)/gi,
+          (_m, q) => 'url(' + q + urlPrefix);
+        return Buffer.from(css, 'utf8');
+      }
+      return buf;
+    };
+
+    const tree = [];
+    for (const f of files) {
+      const content = prepareContent(f.rel, fs.readFileSync(f.abs)).toString('base64');
+      const blob = await githubPagesApi(cfg, 'POST', repoPath + '/git/blobs', {
+        content,
+        encoding: 'base64'
+      });
+      tree.push({
+        path: 'pages/' + pageId + '/' + f.rel.split(path.sep).join('/'),
+        mode: '100644',
+        type: 'blob',
+        sha: blob.sha
+      });
+    }
+
+    const newTree = await githubPagesApi(cfg, 'POST', repoPath + '/git/trees', {
+      base_tree: baseTreeSha,
+      tree
+    });
+    const commit = await githubPagesApi(cfg, 'POST', repoPath + '/git/commits', {
+      message: 'publish pages/' + pageId,
+      tree: newTree.sha,
+      parents: [baseCommitSha]
+    });
+    await githubPagesApi(cfg, 'PATCH', repoPath + '/git/refs/heads/' + encodeURIComponent(branch), {
+      sha: commit.sha,
+      force: false
+    });
+
+    const url = 'https://' + cfg.owner.toLowerCase() + '.github.io/' + cfg.repo + '/pages/' + pageId + '/';
+    return {
+      published: true,
+      provider: 'github-pages',
+      url,
+      owner: cfg.owner,
+      repo: cfg.repo,
+      branch,
+      path: 'pages/' + pageId + '/',
+      commit: commit.sha,
+      publishedAt: new Date().toISOString()
+    };
+  });
+}
+
+async function migratePagesToGithub() {
+  const cfg = githubPagesConfig();
+  if (!cfg.token || !Array.isArray(db.pages)) return;
+  for (const p of db.pages) {
+    const url = p.remoteUrl || (p.remote && p.remote.url);
+    if (url || !fs.existsSync(path.join(pageDir(p.id), 'index.html'))) continue;
+    try {
+      const info = await publishPageToGithub(p.id);
+      if (info.url) {
+        p.remoteUrl = info.url;
+        p.remote = info;
+        saveDB();
+      }
+    } catch (e) {
+      p.remote = Object.assign({}, p.remote || {}, { published: false, error: String(e.message || e).slice(0, 220) });
+      try { saveDB(); } catch (saveErr) {}
+    }
+  }
+}
+
 function pagePublicView(p) {
   const localUrl = gameplayPath(p);
-  // 极简直链：只按页面 ID 映射本机 data/pages 目录，域名由当前访问入口决定，
-  // 不依赖任何公网域名/发布地址环境变量。
+  // 极简直链：只按页面 ID 映射本机 data/pages 目录；公网固定静态地址优先使用 GitHub Pages。
   const directUrl = '/pages/' + p.id + '/';
+  const remoteUrl = p.remoteUrl || (p.remote && p.remote.url) || '';
   return {
     id: p.id, title: p.title, ownerName: p.ownerName,
     source: p.source || { type: 'files' },
     fileCount: p.fileCount || 0, bytes: p.bytes || 0,
     createdAt: p.createdAt, updatedAt: p.updatedAt,
-    localUrl, directUrl, url: directUrl,
-    remote: { published: false }, remoteUrl: ''
+    localUrl, directUrl, url: remoteUrl || directUrl,
+    remoteUrl,
+    remoteError: (p.remote && p.remote.error) || '',
+    remote: Object.assign({ published: !!remoteUrl }, p.remote || {}, { published: !!remoteUrl })
   };
 }
 
@@ -6791,6 +7014,18 @@ async function handlePagesApi(req, res, pathname) {
     };
     db.pages.push(page);
     saveDB();
+
+    try {
+      const remote = await publishPageToGithub(id);
+      if (remote && remote.url) {
+        page.remoteUrl = remote.url;
+        page.remote = remote;
+        saveDB();
+      }
+    } catch (e) {
+      page.remote = { published: false, error: String(e.message || e).slice(0, 220) };
+      saveDB();
+    }
     return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
   }
 
@@ -7125,6 +7360,7 @@ server.listen(PORT, () => {
   console.log(`GameHub v2 已启动： http://localhost:${PORT}`);
   try { fs.appendFileSync(BOOT_LOG, '[' + new Date().toISOString() + '] listening on ' + PORT + '\n'); } catch (e) {}
   safeTask(maintenance, 'maintenance')();
+  setTimeout(safeTask(migratePagesToGithub, 'pages-github-migration'), 8000).unref();
   setTimeout(safeTask(runLinkCheck, 'linkcheck'), 15000);
   setInterval(safeTask(maintenance, 'maintenance'), 3600e3).unref();
   setInterval(safeTask(runLinkCheck, 'linkcheck'), 6 * 3600e3).unref();
