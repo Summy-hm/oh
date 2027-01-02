@@ -5019,6 +5019,8 @@ async function handleApi(req, res, pathname) {
       onlineUsers: p.onlineUsers,
       onlineAdmins: p.onlineAdmins,
       totalUsers: p.totalUsers,
+      distinctAccounts: distinctAccountCount(db.users),
+      userRecords: db.users.length,
       adminOnline: p.onlineAdmins > 0,
       // 「没有人在登录」：管理员是否在线，本质就是有没有管理员持有活动会话
       anyoneOnline: p.onlineUsers > 0,
