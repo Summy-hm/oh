@@ -1,7 +1,7 @@
 {
-  "version": "3.5.5",
+  "version": "3.5.6",
   "package": "gamehub-package.json",
-  "sha256": "424d2ef04d224c1bcf747837931f1538398d62972b92f0aea9ea5e3f494dfac0",
-  "notes": "v3.5.5/code44：降低手机端毛玻璃渲染卡顿；Pages 支持任意文件上传并自动生成下载页；新增管理员用户列表/清理接口。",
-  "publishedAt": "2027-01-02T07:46:52Z"
+  "sha256": "58143ec4b051073ff564556da87624138ac9a9dcf489b096dbb912842aee9e18",
+  "notes": "v3.5.6/code44：降低手机端毛玻璃渲染卡顿；Pages 支持任意文件上传并自动生成下载页；新增管理员用户列表/清理接口。",
+  "publishedAt": "2027-01-02T07:49:35Z"
 }

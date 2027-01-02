@@ -16,7 +16,7 @@ android {
         // versionCode 44：v3.5.5 全局 Pages Token 供所有用户发布，固定旧 Pages 链接；同步 Token 哈希持久化且轮换后旧 Token 继续有效。
         // 当前运行时封装脚本只生成真机所需 arm64-v8a；旧 nodejs-mobile 库保留在磁盘但不打包。
         versionCode 44
-        versionName "3.5.5"
+        versionName "3.5.6"
 
         ndk {
             abiFilters 'arm64-v8a'
