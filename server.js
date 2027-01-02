@@ -366,6 +366,7 @@ function loadDB() {
   fs.mkdirSync(FILE_DIR, { recursive: true });
   fs.mkdirSync(BLOB_DIR, { recursive: true });
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  fs.mkdirSync(PAGES_DIR, { recursive: true });
   fs.mkdirSync(path.join(DATA_DIR, 'git'), { recursive: true });
   try {
     if (fs.existsSync(DB_FILE)) {
@@ -421,24 +422,45 @@ function snapshotIfNeeded() {
   }
 }
 
+function writeDBOnce() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  stampSyncChanges(syncBaseline, db);
+  const payload = JSON.stringify(db);
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, payload);
+  fs.renameSync(tmp, DB_FILE);
+  dbMtime = fs.statSync(DB_FILE).mtimeMs;
+  syncBaseline = cloneSyncValue(db);
+  snapshotIfNeeded();
+  scheduleSyncPush();
+}
+
 function saveDB() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
+    saveTimer = null;
     try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      stampSyncChanges(syncBaseline, db);
-      const payload = JSON.stringify(db);
-      const tmp = DB_FILE + '.tmp';
-      fs.writeFileSync(tmp, payload);
-      fs.renameSync(tmp, DB_FILE);
-      dbMtime = fs.statSync(DB_FILE).mtimeMs;
-      syncBaseline = cloneSyncValue(db);
-      snapshotIfNeeded();
-      scheduleSyncPush();
+      writeDBOnce();
     } catch (err) {
       console.error('[db] 写入失败：', err.message);
     }
   }, 60);
+}
+
+/* Pages 等“文件已立即落盘”的操作必须同步固化索引，避免 App 被立即杀掉时
+   60ms 防抖写库还没执行，导致重启后文件在、列表却没有记录。 */
+function flushDB() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  try {
+    writeDBOnce();
+    return true;
+  } catch (err) {
+    console.error('[db] 同步写入失败：', err.message);
+    return false;
+  }
 }
 
 function uid() {
@@ -7281,6 +7303,62 @@ function pageDir(id) {
   return path.join(PAGES_DIR, String(id));
 }
 
+function pageMetaFile(id) {
+  return path.join(pageDir(id), 'page.json');
+}
+
+function writePageMeta(page) {
+  if (!page || !page.id) return;
+  const file = pageMetaFile(page.id);
+  const tmp = file + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(page, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+function readPageMeta(id) {
+  try {
+    const p = JSON.parse(fs.readFileSync(pageMetaFile(id), 'utf8'));
+    if (p && String(p.id) === String(id) && p.title && p.ownerId) return p;
+  } catch (e) {}
+  return null;
+}
+
+/* 即使 db.json 被同步覆盖、延迟写丢失或切换数据副本，只要 pages/<id>/ 静态目录还在，
+   就能用目录内 page.json 把 Pages 列表索引恢复回来。 */
+function reconcilePagesFromDisk() {
+  if (!Array.isArray(db.pages)) db.pages = [];
+  let changed = false;
+  const known = new Set(db.pages.map((p) => String(p.id)));
+  try {
+    fs.mkdirSync(PAGES_DIR, { recursive: true });
+    for (const id of fs.readdirSync(PAGES_DIR)) {
+      const root = pageDir(id);
+      let st;
+      try { st = fs.statSync(root); } catch (e) { continue; }
+      if (!st.isDirectory() || !fs.existsSync(path.join(root, 'index.html'))) continue;
+      const meta = readPageMeta(id);
+      if (meta && !known.has(String(id))) {
+        db.pages.push(meta);
+        known.add(String(id));
+        changed = true;
+      }
+    }
+  } catch (e) {
+    console.error('[pages] 磁盘自愈扫描失败：', e.message);
+  }
+  for (const p of db.pages) {
+    try {
+      if (fs.existsSync(path.join(pageDir(p.id), 'index.html')) && !fs.existsSync(pageMetaFile(p.id))) {
+        writePageMeta(p);
+      }
+    } catch (e) {}
+  }
+  if (changed) flushDB();
+  return changed;
+}
+
+reconcilePagesFromDisk();
+
 function gameplayPath(p) {
   const ns = encodeURIComponent(p.ownerName || 'user');
   return '/gameplay/' + ns + '/' + p.id + '/' + encodeURIComponent(pageSlug(p.title)) + '/';
@@ -7992,7 +8070,7 @@ async function handlePagesApi(req, res, pathname) {
 
   /* 列表 */
   if (pathname === '/api/pages' && req.method === 'GET') {
-    if (!Array.isArray(db.pages)) db.pages = [];
+    reconcilePagesFromDisk();
     const list = db.pages
       .filter((p) => p.ownerId === user.id)
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
@@ -8057,25 +8135,29 @@ async function handlePagesApi(req, res, pathname) {
       createdAt: now, updatedAt: now, remote: { published: false }
     };
     db.pages.push(page);
-    saveDB();
+    writePageMeta(page);
+    flushDB();
 
     try {
       const remote = await publishPageToGithub(id);
       if (remote && remote.url) {
         page.remoteUrl = remote.url;
         page.remote = remote;
-        saveDB();
+        writePageMeta(page);
+        flushDB();
       } else if (remote && remote.reason === 'no-token') {
         page.remote = {
           published: false,
           code: 'token_required',
           error: '未配置 GitHub Token；本机 Page 已保存'
         };
-        saveDB();
+        writePageMeta(page);
+        flushDB();
       }
     } catch (e) {
       page.remote = { published: false, error: String(e.message || e).slice(0, 220) };
-      saveDB();
+      writePageMeta(page);
+      flushDB();
     }
     return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
   }
@@ -8101,7 +8183,8 @@ async function handlePagesApi(req, res, pathname) {
           code: 'token_required',
           error: '未配置 GitHub Token；本机文件已保存'
         };
-        saveDB();
+        writePageMeta(page);
+        flushDB();
         return sendJSON(res, 400, {
           ok: false,
           code: 'token_required',
@@ -8111,14 +8194,16 @@ async function handlePagesApi(req, res, pathname) {
       }
       page.remoteUrl = remote.url;
       page.remote = remote;
-      saveDB();
+      writePageMeta(page);
+      flushDB();
       return sendJSON(res, 200, { ok: true, page: pagePublicView(page) }), true;
     } catch (e) {
       page.remote = Object.assign({}, page.remote || {}, {
         published: false,
         error: String(e.message || e).slice(0, 220)
       });
-      saveDB();
+      writePageMeta(page);
+      flushDB();
       return sendJSON(res, 502, {
         ok: false,
         page: pagePublicView(page),
@@ -8139,7 +8224,7 @@ async function handlePagesApi(req, res, pathname) {
     if (req.method === 'DELETE') {
       fs.rmSync(pageDir(page.id), { recursive: true, force: true });
       db.pages = (db.pages || []).filter((p) => p.id !== page.id);
-      saveDB();
+      flushDB();
       return sendJSON(res, 200, { ok: true }), true;
     }
   }
@@ -8466,4 +8551,4 @@ server.listen(PORT, () => {
   setInterval(() => { try { if (!fs.existsSync(DB_FILE)) return; snapshotIfNeeded(); } catch (e) { appendCrashLog('snapshot', e); } }, 6 * 3600e3).unref();
 });
 
-process.on('SIGTERM', () => { try { if (saveTimer) { clearTimeout(saveTimer); fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); } } catch (e) {} process.exit(0); });
+process.on('SIGTERM', () => { try { flushDB(); } catch (e) {} process.exit(0); });

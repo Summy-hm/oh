@@ -769,6 +769,7 @@
     <nav class="nav">
       <a href="#/home" data-nav="home">首页</a>
       <a href="#/browse" data-nav="browse">发现</a>
+      <a href="#/pages" data-nav="pages">Pages</a>
       <a href="#/me" data-nav="me">我的</a>
       <a href="#/admin" data-nav="admin" id="navAdmin" style="display:none">审核</a>
     </nav>
@@ -814,7 +815,7 @@
 
   const $ = (id) => document.getElementById(id);
   const APP_VERSION = '3.5.5';
-  const BUILD_TAG = '20270102i-code41';
+  const BUILD_TAG = '20270102j-code42';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -2694,6 +2695,12 @@
   /* ---------- 路由 ---------- */
   function route() {
     if (!state.user) return;
+    const activeViewer = document.querySelector('#pgViewer');
+    if (activeViewer) {
+      activeViewer.classList.remove('open');
+      const frame = activeViewer.querySelector('#pgViewerFrame');
+      if (frame) frame.src = 'about:blank';
+    }
     const raw = (location.hash || '#/home').slice(1);
     const qi = raw.indexOf('?');
     const path = qi >= 0 ? raw.slice(0, qi) : raw;
@@ -2706,7 +2713,16 @@
       if (params.has('q')) state.filters.q = params.get('q');
       return renderBrowse();
     }
+    if (parts[0] === 'pages') {
+      setActiveNav('pages');
+      return renderPagesRoute();
+    }
     if (parts[0] === 'me') {
+      if (params.get('tab') === 'pages') {
+        history.replaceState(null, '', '#/pages');
+        setActiveNav('pages');
+        return renderPagesRoute();
+      }
       setActiveNav('me');
       return renderMe(params.get('tab') || 'games');
     }
@@ -4075,7 +4091,6 @@
         '</div>' +
         '<div class="tabs-bar">' +
           '<a href="#/me?tab=games" class="' + (tab === 'games' ? 'active' : '') + '">我的作品</a>' +
-          '<a href="#/me?tab=pages" class="' + (tab === 'pages' ? 'active' : '') + '">Pages</a>' +
           '<a href="#/me?tab=favs" class="' + (tab === 'favs' ? 'active' : '') + '">我的收藏</a>' +
           '<a href="#/me?tab=stats" class="' + (tab === 'stats' ? 'active' : '') + '">数据看板</a>' +
           '<a href="#/me?tab=orgs" class="' + (tab === 'orgs' ? 'active' : '') + '">组织</a>' +
@@ -4145,7 +4160,21 @@
     }
   }
 
-  /* ---------- 我的 · Pages 静态部署 ---------- */
+  /* ---------- 顶部主导航 · Pages 静态部署 ---------- */
+  async function renderPagesRoute() {
+    page.innerHTML = '<div class="empty"><div class="icon">⏳</div><p>正在加载 Pages…</p></div>';
+    try {
+      const me = await api('/api/me');
+      state.user = me.user;
+      renderTop();
+      setActiveNav('pages');
+      await renderPages(page, me);
+    } catch (err) {
+      if (err.status === 401) return backToLogin('请先登录');
+      page.innerHTML = '<div class="empty"><div class="icon">⚠️</div><p>' + esc(err.message) + '</p></div>';
+    }
+  }
+
   function pagesBufToBase64(buf) {
     const bytes = new Uint8Array(buf);
     let bin = '';
@@ -4253,7 +4282,7 @@
     ) : (
       '<div class="pane-card" id="pgGhCard">' +
         '<h3>GitHub 固定公网 Token</h3>' +
-        '<p class="hint">当前账号不是管理员，且不是从 APK/EXE 本机回环地址打开，因此不能配置 GitHub Token。请在运行 GameHub 服务的手机或电脑上打开 <code>127.0.0.1</code> 页面，或使用管理员账号进入“我的 → Pages”。Token 只需配置一次，配置后所有 Page 都可发布到 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code>。</p>' +
+        '<p class="hint">当前账号不是管理员，且不是从 APK/EXE 本机回环地址打开，因此不能配置 GitHub Token。请在运行 GameHub 服务的手机或电脑上打开 <code>127.0.0.1</code> 页面，或使用管理员账号进入顶部“Pages”。Token 只需配置一次，配置后所有 Page 都可发布到 <code>' + esc(ghCfg.repo || 'gamehubplay') + '</code>。</p>' +
         tokenHelpHtml +
       '</div>'
     );

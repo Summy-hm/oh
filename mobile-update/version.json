@@ -1,7 +1,7 @@
 {
   "version": "3.5.5",
   "package": "gamehub-package.json",
-  "sha256": "b103c6ebab3e843cdb93d56dbb29f7386e370e558519d57f50aa3ef57bfae61a",
-  "notes": "v3.5.5/code41：修复 URL 导入页原有相对 base；Pages 在线代码/URL/覆盖预览；账号去重统计；手机整体缩放。",
-  "publishedAt": "2027-01-02T07:11:34Z"
+  "sha256": "00a3b3311984f226ead68283e7eb648f36d399dfa1e22e34b37aa4c078fde0ab",
+  "notes": "v3.5.5/code42：Pages 提升到顶部主导航；修复重启后 Pages 索引丢失；URL 导入相对资源绝对化；覆盖预览。",
+  "publishedAt": "2027-01-02T07:19:07Z"
 }
