@@ -801,10 +801,11 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const BUILD_TAG = '20270102a';
+  const APP_VERSION = '3.4.3';
+  const BUILD_TAG = '20270102b';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
-    if (el) el.textContent = '页面构建 ' + BUILD_TAG;
+    if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
   })();
 
   const page = $('page');
@@ -2786,6 +2787,26 @@
     '</div>';
   }
 
+  function syncAdminHTML() {
+    return '<div class="acct-cfg" id="syncCfg">' +
+      '<p class="cfg-tip"><b>多端数据同步</b>：<span id="syncStateText">正在读取同步状态…</span><br>' +
+      'APK、EXE、本机 Node 和网页端填写同一个 Hub 地址与同步令牌后，会按文档更新时间合并作品、用户、Pages、组织、PR 和上传文件。当前 v1 同步新增/修改与文件，删除操作暂不跨端传播。</p>' +
+      '<div class="field" style="margin:8px 0"><label>Hub 公网地址</label>' +
+        '<input id="syncHubUrl" type="text" autocomplete="off" spellcheck="false" placeholder="https://gamehub-xxxx.maozi.io" style="width:100%" /></div>' +
+      '<div class="field" style="margin:8px 0"><label>同步令牌（所有端一致）</label>' +
+        '<input id="syncToken" type="text" autocomplete="off" spellcheck="false" placeholder="所有端填写同一串同步令牌；已保存时留空不修改" style="width:100%" /></div>' +
+      '<div class="phone-line">' +
+        '<label style="display:flex;align-items:center;gap:8px;font-size:13px"><input id="syncEnabled" type="checkbox" /> 启用自动同步（约 25 秒）</label>' +
+        '<input id="syncNodeId" type="text" readonly placeholder="节点 ID" /></div>' +
+      '<div style="margin-top:10px">' +
+        '<button class="mini" id="saveSyncCfg" type="button">保存同步配置</button> ' +
+        '<button class="mini ghost" id="runSyncNow" type="button">保存并立即同步</button> ' +
+        '<span class="cfg-tip" id="syncCfgMsg"></span>' +
+      '</div>' +
+      '<pre id="syncResult" class="api-code" style="display:none;white-space:pre-wrap;margin-top:10px"></pre>' +
+    '</div>';
+  }
+
   function accountCardHTML(me) {
     const links = me.links || { phone: '', providers: {} };
     const me2 = me.user || {};
@@ -2808,7 +2829,9 @@
       return row(info.label, '未绑定（用令牌）', '<button data-bind-oauth="' + key + '" type="button">填令牌绑定</button>');
     }).join('');
 
-    const adminCfg = me2.role === 'admin' ? smsAdminHTML(links.sms || {}) : '';
+    const adminCfg = me2.role === 'admin'
+      ? smsAdminHTML(links.sms || {}) + syncAdminHTML()
+      : '';
 
     const passwordRow = row(
       '登录密码',
@@ -3041,6 +3064,7 @@
     });
 
     bindSmsConfig(card);
+    bindSyncConfig(card);
 
     const bindPhoneBtn = card.querySelector('[data-bind-phone]');
     if (bindPhoneBtn) {
@@ -3094,6 +3118,87 @@
         root.querySelector('#smsWebhookUrl').value = '';
         root.querySelector('#smsWebhookToken').value = '';
         root.querySelector('#smsAliKeySecret').value = '';
+      } catch (err) {
+        msg.style.color = '#ff8fa4';
+        msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  function bindSyncConfig(card) {
+    const root = card.querySelector('#syncCfg');
+    if (!root) return;
+    const msg = root.querySelector('#syncCfgMsg');
+    const stateText = root.querySelector('#syncStateText');
+    const resultBox = root.querySelector('#syncResult');
+
+    function render(s) {
+      if (!s) return;
+      root.querySelector('#syncHubUrl').value = s.hubUrl || '';
+      root.querySelector('#syncNodeId').value = s.nodeId || '';
+      root.querySelector('#syncToken').value = s.token || '';
+      root.querySelector('#syncEnabled').checked = !!s.enabled;
+      if (s.status && s.status.running) {
+        stateText.innerHTML = '<span style="color:#8fc7ff">正在同步…</span>';
+      } else if (s.status && s.status.lastError) {
+        stateText.innerHTML = '<span style="color:#ff8fa4">最近失败：' + esc(s.status.lastError) + '</span>';
+      } else if (s.status && s.status.lastOkAt) {
+        stateText.innerHTML = '<span style="color:#3ddc97">最近成功：' + esc(new Date(s.status.lastOkAt).toLocaleString()) + '</span>';
+      } else {
+        stateText.textContent = s.tokenConfigured ? '令牌已保存，尚未同步。' : '未配置同步令牌。';
+      }
+      if (s.status && s.status.lastResult) {
+        resultBox.style.display = 'block';
+        resultBox.textContent = JSON.stringify(s.status.lastResult, null, 2);
+      }
+    }
+
+    function payload(syncNow) {
+      return {
+        hubUrl: root.querySelector('#syncHubUrl').value.trim(),
+        token: root.querySelector('#syncToken').value.trim(),
+        enabled: root.querySelector('#syncEnabled').checked,
+        intervalSec: 25,
+        syncNow
+      };
+    }
+
+    api('/api/admin/sync').then((d) => render(d.sync)).catch((err) => {
+      stateText.textContent = '读取同步配置失败：' + err.message;
+    });
+
+    root.querySelector('#saveSyncCfg').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      msg.style.color = '#8b98b7';
+      msg.textContent = '保存中…';
+      try {
+        const d = await api('/api/admin/sync', { method: 'POST', body: payload(false) });
+        root.querySelector('#syncToken').value = '';
+        render(d.sync);
+        msg.style.color = '#3ddc97';
+        msg.textContent = '已保存。';
+      } catch (err) {
+        msg.style.color = '#ff8fa4';
+        msg.textContent = err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    root.querySelector('#runSyncNow').addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      msg.style.color = '#8b98b7';
+      msg.textContent = '正在拉取、合并并推送数据，文件较多时请稍候…';
+      try {
+        const d = await api('/api/admin/sync', { method: 'POST', body: payload(true) });
+        root.querySelector('#syncToken').value = '';
+        render(d.sync);
+        msg.style.color = '#3ddc97';
+        msg.textContent = d.run && d.run.skipped ? '已有同步任务在运行。' : '同步完成。';
       } catch (err) {
         msg.style.color = '#ff8fa4';
         msg.textContent = err.message;

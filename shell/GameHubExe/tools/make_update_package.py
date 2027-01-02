@@ -19,13 +19,30 @@ import json
 import os
 from datetime import datetime, timezone
 
-FILES = [
+REQUIRED_FILES = [
     "server.js",
     "package.json",
     "public/index.html",
-    "public/play.html",
-    "public/qr.js",
 ]
+
+
+def collect_files(src):
+    """打包运行所需的全部源码与 public 静态资源。
+
+    旧清单只列了少量文件，新增 jsqr.js 等静态库后会出现“清单里有新 HTML、
+    实际缺 JS”的半更新状态，因此这里递归收集 public/，并保留根目录运行文件。
+    """
+    files = []
+    for rel in REQUIRED_FILES:
+        if os.path.isfile(os.path.join(src, rel)):
+            files.append(rel)
+    public_dir = os.path.join(src, "public")
+    for root, _dirs, names in os.walk(public_dir):
+        for name in sorted(names):
+            full = os.path.join(root, name)
+            rel = os.path.relpath(full, src).replace(os.sep, "/")
+            files.append(rel)
+    return sorted(set(files))
 
 
 def main():
@@ -41,7 +58,7 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     files = {}
-    for rel in FILES:
+    for rel in collect_files(src):
         p = os.path.join(src, rel)
         with open(p, "rb") as f:
             files[rel] = base64.b64encode(f.read()).decode("ascii")

@@ -10,6 +10,7 @@ try { require('fs').appendFileSync((process.env.DATA_DIR || '.') + '/boot.log',
  * 启动：node server.js   端口 3000（PORT 覆盖）
  */
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -245,11 +246,15 @@ function saveDB() {
   saveTimer = setTimeout(() => {
     try {
       fs.mkdirSync(DATA_DIR, { recursive: true });
+      stampSyncChanges(syncBaseline, db);
+      const payload = JSON.stringify(db);
       const tmp = DB_FILE + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(db));
+      fs.writeFileSync(tmp, payload);
       fs.renameSync(tmp, DB_FILE);
       dbMtime = fs.statSync(DB_FILE).mtimeMs;
+      syncBaseline = cloneSyncValue(db);
       snapshotIfNeeded();
+      scheduleSyncPush();
     } catch (err) {
       console.error('[db] 写入失败：', err.message);
     }
@@ -989,6 +994,397 @@ function readBody(req, limit = 1024 * 512) {
     req.on('error', reject);
   });
 }
+
+/* ==================== 多端 data 同步 v1 ====================
+ * 星型结构：APK / EXE / 本地 Node / 帽子云网页端都连接同一个 Hub（默认帽子云）。
+ * 同一同步令牌代表一个私有同步组；文档按 _syncTs/updatedAt 做最后写入胜出，
+ * uploads/files/blob/pages 下的二进制文件按 SHA-256 补齐。
+ * v1 同步新增和修改；文件/文档删除墓碑将在后续版本补齐，避免误删覆盖。
+ */
+const SYNC_CONFIG_FILE = path.join(DATA_DIR, 'sync.json');
+const SYNC_COLLECTIONS = ['users', 'games', 'pages', 'orgs', 'pulls', 'reports', 'regCodes'];
+const SYNC_FILE_DIRS = ['uploads', 'files', 'blob', 'pages'];
+const SYNC_INTERVAL_MS = 25000;
+let syncConfigCache = null;
+let syncBaseline = null;
+let syncApplying = false;
+let syncBusy = false;
+let syncPushTimer = null;
+const syncStatus = { running: false, lastOkAt: '', lastError: '', lastResult: null };
+
+function cloneSyncValue(value) {
+  try { return JSON.parse(JSON.stringify(value || null)); } catch (e) { return null; }
+}
+
+function syncHash(value) {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+
+function defaultSyncConfig() {
+  return {
+    enabled: false,
+    hubUrl: process.env.GAMEHUB_SYNC_URL || 'https://gamehub-10g3r3iy.maozi.io',
+    token: process.env.GAMEHUB_SYNC_TOKEN || '',
+    nodeId: 'node-' + crypto.randomBytes(6).toString('hex'),
+    intervalSec: 25
+  };
+}
+
+function syncConfig() {
+  if (syncConfigCache) return syncConfigCache;
+  let cfg = defaultSyncConfig();
+  try {
+    if (fs.existsSync(SYNC_CONFIG_FILE)) {
+      cfg = Object.assign(cfg, JSON.parse(fs.readFileSync(SYNC_CONFIG_FILE, 'utf8')));
+    }
+  } catch (e) {}
+  if (!cfg.nodeId) cfg.nodeId = defaultSyncConfig().nodeId;
+  syncConfigCache = cfg;
+  return cfg;
+}
+
+function saveSyncConfig(next) {
+  const cfg = Object.assign(syncConfig(), next || {});
+  cfg.intervalSec = Math.max(10, Math.min(300, Number(cfg.intervalSec) || 25));
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(SYNC_CONFIG_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(SYNC_CONFIG_FILE, 0o600); } catch (e) {}
+  syncConfigCache = cfg;
+  return cfg;
+}
+
+function publicSyncConfig() {
+  const cfg = syncConfig();
+  if (!cfg.token) {
+    cfg.token = 'ghsync_' + crypto.randomBytes(24).toString('hex');
+    saveSyncConfig({ token: cfg.token });
+  }
+  return {
+    enabled: !!cfg.enabled,
+    hubUrl: cfg.hubUrl,
+    nodeId: cfg.nodeId,
+    intervalSec: cfg.intervalSec,
+    tokenConfigured: true,
+    token: cfg.token,
+    status: syncStatus
+  };
+}
+
+function syncTimeOf(doc) {
+  if (!doc || typeof doc !== 'object') return 0;
+  const candidates = [doc._syncTs, doc.updatedAt, doc.codeUpdatedAt, doc.createdAt, doc.pendingSince];
+  for (const value of candidates) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    const t = Date.parse(String(value || ''));
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
+function stampSyncChanges(before, after) {
+  const cfg = syncConfig();
+  if (!cfg.enabled || syncApplying) {
+    syncBaseline = cloneSyncValue(after);
+    return;
+  }
+  if (!before) {
+    syncBaseline = cloneSyncValue(after);
+    return;
+  }
+  const now = Date.now();
+  const node = cfg.nodeId;
+  for (const coll of SYNC_COLLECTIONS) {
+    if (!Array.isArray(after[coll])) continue;
+    const oldMap = new Map((Array.isArray(before[coll]) ? before[coll] : []).map((d) => [String(d.id), d]));
+    for (const doc of after[coll]) {
+      if (!doc || doc.id == null) continue;
+      const old = oldMap.get(String(doc.id));
+      if (!old || JSON.stringify(old) !== JSON.stringify(doc)) {
+        doc._syncTs = now;
+        doc._syncNode = node;
+      }
+    }
+  }
+  if (after.settings && typeof after.settings === 'object') {
+    const oldSettings = before.settings && typeof before.settings === 'object' ? before.settings : {};
+    const oldComparable = Object.assign({}, oldSettings);
+    const newComparable = Object.assign({}, after.settings);
+    delete oldComparable._syncTs; delete oldComparable._syncNode;
+    delete newComparable._syncTs; delete newComparable._syncNode;
+    if (JSON.stringify(oldComparable) !== JSON.stringify(newComparable)) {
+      after.settings._syncTs = now;
+      after.settings._syncNode = node;
+    }
+  }
+  syncBaseline = cloneSyncValue(after);
+}
+
+function syncSnapshot() {
+  const collections = {};
+  for (const coll of SYNC_COLLECTIONS) collections[coll] = Array.isArray(db[coll]) ? db[coll] : [];
+  const settings = Object.assign({}, db.settings || {});
+  delete settings.sync;
+  return {
+    version: 1,
+    node: syncConfig().nodeId,
+    time: Date.now(),
+    collections,
+    scalars: {
+      seq: Number(db.seq) || 0,
+      pageSeq: Number(db.pageSeq) || 0,
+      aliases: db.aliases && typeof db.aliases === 'object' ? db.aliases : {}
+    },
+    settings
+  };
+}
+
+function syncDocWins(remote, local, remoteNode) {
+  if (!local) return true;
+  const rt = syncTimeOf(remote);
+  const lt = syncTimeOf(local);
+  if (rt !== lt) return rt > lt;
+  return String(remote._syncNode || remoteNode || '') > String(local._syncNode || '');
+}
+
+function mergeSyncSnapshot(snapshot) {
+  if (!snapshot || snapshot.version !== 1 || typeof snapshot.collections !== 'object') {
+    throw new Error('同步快照格式不正确');
+  }
+  syncApplying = true;
+  const remoteNode = snapshot.node || '';
+  const counts = {};
+  let changed = false;
+
+  for (const coll of SYNC_COLLECTIONS) {
+    const remoteDocs = snapshot.collections[coll];
+    if (!Array.isArray(remoteDocs)) continue;
+    if (!Array.isArray(db[coll])) db[coll] = [];
+    const localMap = new Map(db[coll].map((d) => [String(d.id), d]));
+    let n = 0;
+    for (const remote of remoteDocs) {
+      if (!remote || remote.id == null) continue;
+      const key = String(remote.id);
+      const local = localMap.get(key);
+      if (syncDocWins(remote, local, remoteNode)) {
+        localMap.set(key, remote);
+        n += 1;
+        changed = true;
+      }
+    }
+    if (n) {
+      db[coll] = Array.from(localMap.values());
+      counts[coll] = n;
+    }
+  }
+
+  const scalars = snapshot.scalars || {};
+  if (Number(scalars.seq) > Number(db.seq || 0)) { db.seq = Number(scalars.seq); changed = true; counts.seq = 1; }
+  if (Number(scalars.pageSeq) > Number(db.pageSeq || 0)) { db.pageSeq = Number(scalars.pageSeq); changed = true; counts.pageSeq = 1; }
+  if (scalars.aliases && typeof scalars.aliases === 'object') {
+    db.aliases = Object.assign({}, db.aliases || {}, scalars.aliases);
+    changed = true;
+    counts.aliases = Object.keys(scalars.aliases).length;
+  }
+  if (snapshot.settings && typeof snapshot.settings === 'object') {
+    const remoteSettings = snapshot.settings;
+    const localTime = syncTimeOf(db.settings || {});
+    const remoteTime = syncTimeOf(remoteSettings);
+    if (!db.settings || remoteTime >= localTime) {
+      db.settings = Object.assign({}, db.settings || {}, remoteSettings);
+      changed = true;
+      counts.settings = 1;
+    }
+  }
+  if (changed) saveDB();
+  setTimeout(() => { syncApplying = false; }, 500);
+  return { changed, counts };
+}
+
+function syncAllowedPath(rel) {
+  const normalized = String(rel || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normalized || normalized.includes('..') || normalized.includes('\0')) return null;
+  const top = normalized.split('/')[0];
+  if (!SYNC_FILE_DIRS.includes(top)) return null;
+  const base = path.resolve(DATA_DIR, top);
+  const abs = path.resolve(DATA_DIR, normalized);
+  if (abs !== base && !abs.startsWith(base + path.sep)) return null;
+  return abs;
+}
+
+function hashFileSync(abs) {
+  const h = crypto.createHash('sha256');
+  h.update(fs.readFileSync(abs));
+  return h.digest('hex');
+}
+
+function listSyncFiles() {
+  const out = [];
+  const walk = (dir, relPrefix) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of entries) {
+      const abs = path.join(dir, ent.name);
+      const rel = relPrefix ? relPrefix + '/' + ent.name : ent.name;
+      if (ent.isDirectory()) walk(abs, rel);
+      else if (ent.isFile()) {
+        try {
+          const st = fs.statSync(abs);
+          out.push({ path: rel, size: st.size, sha256: hashFileSync(abs) });
+        } catch (e) {}
+      }
+    }
+  };
+  for (const dir of SYNC_FILE_DIRS) walk(path.join(DATA_DIR, dir), dir);
+  return out;
+}
+
+function syncAuthorized(req) {
+  const cfg = syncConfig();
+  if (!cfg.token) return false;
+  const header = String(req.headers.authorization || '');
+  const presented = header.replace(/^Bearer\s+/i, '').trim();
+  if (!presented) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(cfg.token);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function syncHttp(method, urlText, token, payload, rawBuffer) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try { url = new URL(urlText); } catch (e) { return reject(new Error('同步地址不正确')); }
+    const lib = url.protocol === 'https:' ? https : http;
+    const headers = { Accept: 'application/json', Authorization: 'Bearer ' + token };
+    let data = null;
+    if (rawBuffer) {
+      data = rawBuffer;
+      headers['Content-Type'] = 'application/octet-stream';
+      headers['Content-Length'] = rawBuffer.length;
+    } else if (payload !== undefined) {
+      data = Buffer.from(JSON.stringify(payload));
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = data.length;
+    }
+    const req = lib.request({
+      method,
+      hostname: url.hostname,
+      port: url.port || (url.protocol === 'https:' ? 443 : 80),
+      path: url.pathname + url.search,
+      headers,
+      timeout: 180000
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        const text = buf.toString('utf8');
+        let json = null;
+        try { json = text ? JSON.parse(text) : {}; } catch (e) {}
+        resolve({ status: res.statusCode, json, buffer: buf, text });
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('同步请求超时')));
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+const sleepSync = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function syncFilesWithHub(base, token) {
+  const result = { uploaded: 0, downloaded: 0, skipped: 0 };
+  const local = listSyncFiles();
+  const localMap = new Map(local.map((f) => [f.path, f]));
+
+  const missingResp = await syncHttp('POST', base + '/api/sync/v1/files/manifest', token, { files: local });
+  if (missingResp.status !== 200 || !missingResp.json || !missingResp.json.ok) {
+    throw new Error((missingResp.json && missingResp.json.message) || '同步文件清单失败');
+  }
+  for (const item of missingResp.json.missing || []) {
+    const abs = syncAllowedPath(item.path);
+    if (!abs || !fs.existsSync(abs)) continue;
+    const buf = fs.readFileSync(abs);
+    const up = await syncHttp('POST', base + '/api/sync/v1/file?path=' + encodeURIComponent(item.path), token, undefined, buf);
+    if (up.status < 200 || up.status >= 300) throw new Error('上传文件失败：' + item.path);
+    result.uploaded += 1;
+  }
+
+  const remoteResp = await syncHttp('GET', base + '/api/sync/v1/files/manifest', token);
+  if (remoteResp.status !== 200 || !remoteResp.json || !remoteResp.json.ok) {
+    throw new Error('读取云端文件清单失败');
+  }
+  for (const remote of remoteResp.json.files || []) {
+    const localFile = localMap.get(remote.path);
+    if (localFile && localFile.sha256 === remote.sha256) { result.skipped += 1; continue; }
+    const abs = syncAllowedPath(remote.path);
+    if (!abs) continue;
+    const down = await syncHttp('GET', base + '/api/sync/v1/file?path=' + encodeURIComponent(remote.path), token);
+    if (down.status !== 200 || !down.buffer || !down.buffer.length) throw new Error('下载文件失败：' + remote.path);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs + '.sync-tmp', down.buffer);
+    fs.renameSync(abs + '.sync-tmp', abs);
+    result.downloaded += 1;
+  }
+  return result;
+}
+
+async function runSync(manual) {
+  if (syncBusy) return { ok: true, skipped: true, message: '同步正在进行' };
+  const cfg = syncConfig();
+  if (!cfg.hubUrl || !cfg.token) {
+    const message = '请先填写 Hub 地址和同步令牌';
+    syncStatus.lastError = message;
+    if (manual) throw new Error(message);
+    return { ok: false, message };
+  }
+  syncBusy = true;
+  syncStatus.running = true;
+  syncStatus.lastError = '';
+  const started = Date.now();
+  try {
+    const base = cfg.hubUrl.replace(/\/+$/, '');
+    const pull = await syncHttp('GET', base + '/api/sync/v1/snapshot', cfg.token);
+    if (pull.status !== 200 || !pull.json || !pull.json.ok) {
+      throw new Error((pull.json && pull.json.message) || ('拉取同步数据失败 HTTP ' + pull.status));
+    }
+    const merged = mergeSyncSnapshot(pull.json.snapshot);
+    if (merged.changed) await sleepSync(220);
+
+    const push = await syncHttp('POST', base + '/api/sync/v1/snapshot', cfg.token, { snapshot: syncSnapshot() });
+    if (push.status !== 200 || !push.json || !push.json.ok) {
+      throw new Error((push.json && push.json.message) || ('推送同步数据失败 HTTP ' + push.status));
+    }
+    const files = await syncFilesWithHub(base, cfg.token);
+    syncStatus.lastOkAt = new Date().toISOString();
+    syncStatus.lastResult = {
+      ms: Date.now() - started,
+      merged: merged.counts,
+      pushed: push.json.merged || {},
+      files
+    };
+    return { ok: true, merged: merged.counts, pushed: push.json.merged || {}, files, ms: Date.now() - started };
+  } catch (err) {
+    syncStatus.lastError = err.message || String(err);
+    if (manual) throw err;
+    return { ok: false, message: syncStatus.lastError };
+  } finally {
+    syncBusy = false;
+    syncStatus.running = false;
+  }
+}
+
+function scheduleSyncPush() {
+  const cfg = syncConfig();
+  if (!cfg.enabled || syncBusy) return;
+  clearTimeout(syncPushTimer);
+  syncPushTimer = setTimeout(() => { runSync(false).catch(() => {}); }, 3000);
+}
+
+setInterval(() => {
+  const cfg = syncConfig();
+  if (cfg.enabled && !syncBusy) runSync(false).catch(() => {});
+}, SYNC_INTERVAL_MS);
 
 const publicUser = (u) => ({ id: u.id, username: u.username, avatar: u.avatar || '', createdAt: u.createdAt });
 
@@ -2179,6 +2575,119 @@ async function handleApi(req, res, pathname) {
     };
     saveDB();
     return sendJSON(res, 200, { ok: true, sms: smsAdminView() });
+  }
+
+  /* ---------------- 多端 data 同步 ---------------- */
+  if (pathname === '/api/admin/sync' && method === 'GET') {
+    const viewer = getSessionUser(req);
+    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    return sendJSON(res, 200, { ok: true, sync: publicSyncConfig() });
+  }
+
+  if (pathname === '/api/admin/sync' && method === 'POST') {
+    const viewer = getSessionUser(req);
+    if (!viewer || viewer.role !== 'admin') return sendJSON(res, 403, { ok: false, message: '没有权限' });
+    const body = await readBody(req, 64 * 1024);
+    const prev = syncConfig();
+    const hubUrl = String(body.hubUrl == null ? prev.hubUrl : body.hubUrl).trim().replace(/\/+$/, '');
+    const token = String(body.token == null ? '' : body.token).trim() || prev.token;
+    if (hubUrl && !/^https?:\/\/[^\s]+$/i.test(hubUrl)) {
+      return sendJSON(res, 400, { ok: false, message: 'Hub 地址需以 http:// 或 https:// 开头' });
+    }
+    const enabled = body.enabled === undefined ? prev.enabled : !!body.enabled;
+    if (enabled && (!hubUrl || !token)) {
+      return sendJSON(res, 400, { ok: false, message: '启用同步前必须填写 Hub 地址和同步令牌' });
+    }
+    saveSyncConfig({
+      enabled,
+      hubUrl,
+      token,
+      intervalSec: Number(body.intervalSec) || prev.intervalSec
+    });
+    let run = null;
+    if (body.syncNow) {
+      try { run = await runSync(true); }
+      catch (e) { return sendJSON(res, 502, { ok: false, message: e.message, sync: publicSyncConfig() }); }
+    }
+    return sendJSON(res, 200, { ok: true, sync: publicSyncConfig(), run });
+  }
+
+  if (pathname === '/api/sync/v1/snapshot' && method === 'GET') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    return sendJSON(res, 200, { ok: true, snapshot: syncSnapshot() });
+  }
+
+  if (pathname === '/api/sync/v1/snapshot' && method === 'POST') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    const body = await readBody(req, 256 * 1024 * 1024);
+    try {
+      const result = mergeSyncSnapshot(body.snapshot);
+      return sendJSON(res, 200, { ok: true, merged: result.counts, changed: result.changed });
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, message: e.message });
+    }
+  }
+
+  if (pathname === '/api/sync/v1/files/manifest' && method === 'GET') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    return sendJSON(res, 200, { ok: true, files: listSyncFiles() });
+  }
+
+  if (pathname === '/api/sync/v1/files/manifest' && method === 'POST') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    const body = await readBody(req, 64 * 1024 * 1024);
+    const local = new Map(listSyncFiles().map((f) => [f.path, f]));
+    const missing = [];
+    for (const item of Array.isArray(body.files) ? body.files : []) {
+      const p = String((item && item.path) || '');
+      if (!syncAllowedPath(p)) continue;
+      const hit = local.get(p);
+      const sameHash = item.sha256 && hit && item.sha256 === hit.sha256;
+      const sameSize = item.size != null && hit && Number(item.size) === Number(hit.size);
+      if (!hit || !(sameHash || sameSize)) missing.push({ path: p });
+    }
+    return sendJSON(res, 200, { ok: true, missing });
+  }
+
+  if (pathname === '/api/sync/v1/file' && method === 'GET') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    const abs = syncAllowedPath(qp.get('path'));
+    if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      return sendJSON(res, 404, { ok: false, message: '文件不存在' });
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': fs.statSync(abs).size,
+      'Cache-Control': 'no-store'
+    });
+    fs.createReadStream(abs).pipe(res);
+    return;
+  }
+
+  if (pathname === '/api/sync/v1/file' && method === 'POST') {
+    if (!syncAuthorized(req)) return sendJSON(res, 401, { ok: false, message: '同步令牌无效' });
+    const abs = syncAllowedPath(qp.get('path'));
+    if (!abs) return sendJSON(res, 400, { ok: false, message: '文件路径不允许' });
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 512 * 1024 * 1024) { tooLarge = true; req.destroy(); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooLarge) return sendJSON(res, 413, { ok: false, message: '文件过大' });
+      try {
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs + '.sync-tmp', Buffer.concat(chunks));
+        fs.renameSync(abs + '.sync-tmp', abs);
+        return sendJSON(res, 200, { ok: true, path: qp.get('path'), size });
+      } catch (e) {
+        return sendJSON(res, 500, { ok: false, message: e.message });
+      }
+    });
+    return;
   }
 
   // 微信授权已下线：旧页面、书签或回调地址统一明确返回 410，不再引导注册微信开放平台。

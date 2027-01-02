@@ -1,7 +1,7 @@
 {
-  "version": "2.13.5",
+  "version": "3.4.3",
   "package": "gamehub-package.json",
-  "sha256": "6385bb5a458fd774a645fcaff19b21a0b48d977ee28294a7d8fa997d5ca551b3",
-  "notes": "v2.13.5：APK/EXE 内置完整源码并默认本机启动；微信手机端由用户确认授权后补全用户名密码；邮箱注册/绑定放开域名并自动匹配 SMTP。",
-  "publishedAt": "2027-01-01T11:59:05Z"
+  "sha256": "4ae74f9e89cf82a81b87bce8d02e288316f9daffb90d736920d010d06afa6624",
+  "notes": "v3.4.3：修复热更静态资源遗漏与版本清单；新增多端 data 同步配置和文件补齐。",
+  "publishedAt": "2027-01-02T01:52:03Z"
 }
