@@ -1,7 +1,7 @@
 {
   "version": "3.5.6",
   "package": "gamehub-package.json",
-  "sha256": "58143ec4b051073ff564556da87624138ac9a9dcf489b096dbb912842aee9e18",
+  "sha256": "7403ca8321c612d9f3a5d3d11cfe656c3369a7eda4f459bd1ab3d7af2ab0a3d6",
   "notes": "v3.5.6/code44：降低手机端毛玻璃渲染卡顿；Pages 支持任意文件上传并自动生成下载页；新增管理员用户列表/清理接口。",
-  "publishedAt": "2027-01-02T07:49:35Z"
+  "publishedAt": "2027-01-02T07:50:32Z"
 }
