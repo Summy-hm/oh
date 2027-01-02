@@ -1,7 +1,7 @@
 {
-  "version": "3.4.4",
+  "version": "3.4.5",
   "package": "gamehub-package.json",
-  "sha256": "cd12ce58233e97a64166ab1e1d4a8dc70da99366e594ea7864a01717fa3d19ee",
-  "notes": "v3.4.4：修复 Android 相机权限申请与系统设置入口；上传成功隐藏、读取触发同步、公网临时链接和一次性登录授权扫码。",
-  "publishedAt": "2027-01-02T02:22:29Z"
+  "sha256": "202cbb1a3c06d9caee24e3ebecba2432bbf77474e2cef22e6b8c7a36b7fba0cf",
+  "notes": "v3.4.5：强化 Android 相机权限申请、系统设置直达与图片识别兜底；修复同版本热更不重复下发导致旧扫码页残留。",
+  "publishedAt": "2027-01-02T02:42:58Z"
 }

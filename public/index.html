@@ -802,8 +802,8 @@
   };
 
   const $ = (id) => document.getElementById(id);
-  const APP_VERSION = '3.4.4';
-  const BUILD_TAG = '20270102d';
+  const APP_VERSION = '3.4.5';
+  const BUILD_TAG = '20270102e';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -2366,6 +2366,10 @@
     const tip = mask.querySelector('#scanTip');
     let cameraStarting = false;
 
+    if (settingsBtn && window.GameHubNative && window.GameHubNative.openAppSettings) {
+      settingsBtn.classList.remove('hidden');
+      settingsBtn.textContent = '打开系统应用权限设置';
+    }
     if (settingsBtn) {
       settingsBtn.addEventListener('click', () => {
         try {
