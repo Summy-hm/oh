@@ -1,7 +1,7 @@
 {
-  "version": "3.5.6",
+  "version": "3.5.7",
   "package": "gamehub-package.json",
-  "sha256": "7403ca8321c612d9f3a5d3d11cfe656c3369a7eda4f459bd1ab3d7af2ab0a3d6",
-  "notes": "v3.5.6/code44：降低手机端毛玻璃渲染卡顿；Pages 支持任意文件上传并自动生成下载页；新增管理员用户列表/清理接口。",
-  "publishedAt": "2027-01-02T07:50:32Z"
+  "sha256": "e30ede911f56132446aca305f1f98ce1dac6386982aaeb6206723dfd04579f7d",
+  "notes": "v3.5.7/code45：Token 改为仅管理员设置且全局共享；增强公开仓库分支/归档错误提示；进一步关闭手机端渐变动画与合成开销。",
+  "publishedAt": "2027-01-02T08:03:15Z"
 }

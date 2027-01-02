@@ -7569,13 +7569,15 @@ function saveGithubPagesConfig(patch) {
 function githubPagesPublicConfig(user, req) {
   const cfg = githubPagesConfig();
   const local = isDirectLoopbackRequest(req);
+  // Token 是整个 DATA_DIR/Hub 的全局发布凭据：只有管理员能查看配置状态并修改；
+  // 普通登录用户和其他设备只能使用已配置 Token 发布，不能读取或更换它。
   return {
     configured: !!cfg.token,
     owner: cfg.owner,
     repo: cfg.repo,
     branch: cfg.branch,
     local,
-    canConfigure: !!(local || (user && (user.role === 'admin' || user.id === 1)))
+    canConfigure: !!(user && user.role === 'admin')
   };
 }
 
@@ -7947,25 +7949,36 @@ function pagesHttpBuffer(url, redirects = 5) {
         const next = new URL(resp.headers.location, url).toString();
         return resolve(pagesHttpBuffer(next, redirects - 1));
       }
-      if (status !== 200) {
-        resp.resume();
-        return reject(new Error('下载仓库归档失败：HTTP ' + status));
-      }
       const chunks = [];
       let size = 0;
       resp.on('data', (c) => {
         size += c.length;
         if (size > PAGE_MAX_BYTES + 8 * 1024 * 1024) {
-          req.destroy(new Error('仓库归档过大（>48MB）'));
-        } else {
+          req.destroy(new Error('下载内容过大（>48MB）'));
+        } else if (status !== 200 && size <= 4096) {
+          chunks.push(c);
+        } else if (status === 200) {
           chunks.push(c);
         }
       });
-      resp.on('end', () => resolve(Buffer.concat(chunks)));
+      resp.on('end', () => {
+        const body = Buffer.concat(chunks);
+        if (status !== 200) {
+          let detail = '';
+          try {
+            const j = JSON.parse(body.toString('utf8'));
+            detail = j.message || j.error || '';
+          } catch (e) {
+            detail = body.toString('utf8').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+          }
+          return reject(new Error('HTTP ' + status + (detail ? '：' + detail : '')));
+        }
+        resolve(body);
+      });
       resp.on('error', reject);
     });
     req.on('error', reject);
-    req.setTimeout(45000, () => req.destroy(new Error('下载仓库超时')));
+    req.setTimeout(45000, () => req.destroy(new Error('下载超时')));
   });
 }
 
@@ -8099,11 +8112,38 @@ function parseRepoUrl(raw) {
   return { host: m[1].toLowerCase(), owner: m[2], repo: m[3], ref: m[4] || '' };
 }
 
+async function fetchRepoDefaultBranch(info) {
+  const apiUrl = info.host === 'github.com'
+    ? 'https://api.github.com/repos/' + info.owner + '/' + info.repo
+    : 'https://gitee.com/api/v5/repos/' + info.owner + '/' + info.repo;
+  const buf = await pagesHttpBuffer(apiUrl, 2);
+  const json = JSON.parse(buf.toString('utf8'));
+  return String(json.default_branch || '').trim();
+}
+
 async function downloadRepoToMap(repoUrl, branch) {
   const info = parseRepoUrl(repoUrl);
   if (!info) throw new Error('仅支持公开的 github.com / gitee.com 仓库地址');
-  const branches = [...new Set([branch, info.ref, 'main', 'master'].filter(Boolean))];
-  let lastErr = null;
+
+  let defaultBranch = '';
+  let repoInfoError = null;
+  try {
+    defaultBranch = await fetchRepoDefaultBranch(info);
+  } catch (e) {
+    repoInfoError = e;
+    // 仓库私有/不存在时归档接口也只会给 404，提前给出可操作提示。
+    if (/HTTP 404/.test(String(e.message || e))) {
+      throw new Error('仓库不存在、为私有仓库，或地址中的用户名/仓库名有误：' + info.owner + '/' + info.repo);
+    }
+  }
+
+  const branches = [];
+  for (const candidate of [branch, info.ref, defaultBranch, 'main', 'master']) {
+    const b = String(candidate || '').trim();
+    if (b && !branches.includes(b)) branches.push(b);
+  }
+
+  const failures = [];
   for (const b of branches) {
     const enc = encodeURIComponent(b);
     const url = info.host === 'github.com'
@@ -8111,11 +8151,22 @@ async function downloadRepoToMap(repoUrl, branch) {
       : 'https://gitee.com/' + info.owner + '/' + info.repo + '/repository/archive/' + enc + '.zip';
     try {
       const zip = await pagesHttpBuffer(url);
+      if (zip.length < 4 || zip[0] !== 0x50 || zip[1] !== 0x4b) {
+        throw new Error('归档地址没有返回 ZIP（分支可能不存在）');
+      }
       const map = stripTopLevelDir(unzipToMap(zip));
       return { map, branch: b };
-    } catch (e) { lastErr = e; }
+    } catch (e) {
+      failures.push(b + '：' + String(e.message || e).slice(0, 120));
+    }
   }
-  throw lastErr || new Error('仓库下载失败（确认是公开仓库，且默认分支为 main/master，或手动填写分支）');
+  const detail = failures.slice(-3).join('；');
+  throw new Error(
+    '仓库下载失败，已尝试分支 ' + branches.join('/') +
+    '。请确认仓库公开、分支名与仓库默认分支一致（可在分支框手动填写）。' +
+    (detail ? ' 最近错误：' + detail : '') +
+    (repoInfoError ? '；仓库信息查询：' + String(repoInfoError.message || repoInfoError).slice(0, 100) : '')
+  );
 }
 
 function walkPageFiles(root) {
@@ -8165,9 +8216,8 @@ async function handlePagesApi(req, res, pathname) {
   }
 
   if (pathname === '/api/pages/config' && req.method === 'POST') {
-    const canConfigurePages = isDirectLoopbackRequest(req) || user.role === 'admin' || user.id === 1;
-    if (!canConfigurePages) {
-      return sendJSON(res, 403, { ok: false, message: '仅管理员或本机回环访问可配置 Pages 发布令牌' }), true;
+    if (user.role !== 'admin') {
+      return sendJSON(res, 403, { ok: false, message: '仅管理员可设置全局 GitHub Token；管理员保存后，所有登录用户和设备共用该发布配置。' }), true;
     }
     const body = await readBody(req, 32 * 1024);
     const current = githubPagesConfig();
@@ -8326,7 +8376,9 @@ async function handlePagesApi(req, res, pathname) {
           ok: false,
           code: 'token_required',
           page: pagePublicView(page),
-          message: '请先填写 GitHub Token，再发布公网地址'
+          message: user.role === 'admin'
+            ? '请先填写全局 GitHub Token，再发布公网地址'
+            : '管理员尚未配置全局 GitHub Token，请联系管理员设置后再发布'
         }), true;
       }
       page.remoteUrl = remote.url;
