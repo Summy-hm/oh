@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.provider.Settings;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Gravity;
@@ -71,6 +72,7 @@ public class MainActivity extends Activity {
 
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingWebPermission;
+    private boolean cameraPermissionRequestInFlight = false;
     private static final int REQ_WEB_CAMERA = 2002;
 
     @Override
@@ -732,6 +734,31 @@ public class MainActivity extends Activity {
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowContentAccess(true);
         WebView.setWebContentsDebuggingEnabled(true);
+        web.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface
+            public boolean hasCameraPermission() {
+                return checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+            }
+
+            @android.webkit.JavascriptInterface
+            public void requestCameraPermission() {
+                runOnUiThread(() -> requestNativeCameraPermission());
+            }
+
+            @android.webkit.JavascriptInterface
+            public void openAppSettings() {
+                runOnUiThread(() -> {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        intent.setData(Uri.fromParts("package", getPackageName(), null));
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "无法打开系统应用设置", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        }, "GameHubNative");
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -790,7 +817,7 @@ public class MainActivity extends Activity {
                     } else {
                         if (pendingWebPermission != null) pendingWebPermission.deny();
                         pendingWebPermission = request;
-                        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_WEB_CAMERA);
+                        requestNativeCameraPermission();
                     }
                 });
             }
@@ -834,20 +861,40 @@ public class MainActivity extends Activity {
         statusText.setText(running ? "GameHub 本地服务" : "GameHub");
     }
 
+    private void requestNativeCameraPermission() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            notifyCameraPermissionResult(true);
+            return;
+        }
+        if (cameraPermissionRequestInFlight) return;
+        cameraPermissionRequestInFlight = true;
+        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_WEB_CAMERA);
+    }
+
+    private void notifyCameraPermissionResult(boolean granted) {
+        if (web == null) return;
+        final String js = "window.__gamehubCameraResult && window.__gamehubCameraResult(" + granted + ");";
+        web.post(() -> {
+            if (web != null) web.evaluateJavascript(js, null);
+        });
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_WEB_CAMERA) {
+            cameraPermissionRequestInFlight = false;
             boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (pendingWebPermission != null) {
                 if (granted) {
                     pendingWebPermission.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
                 } else {
                     pendingWebPermission.deny();
-                    Toast.makeText(this, "未授予相机权限，可改用图片识别二维码", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "未授予相机权限，可在系统设置中开启，或改用图片识别二维码", Toast.LENGTH_SHORT).show();
                 }
                 pendingWebPermission = null;
             }
+            notifyCameraPermissionResult(granted);
         }
     }
 

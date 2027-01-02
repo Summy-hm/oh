@@ -803,7 +803,7 @@
 
   const $ = (id) => document.getElementById(id);
   const APP_VERSION = '3.4.4';
-  const BUILD_TAG = '20270102c';
+  const BUILD_TAG = '20270102d';
   (function stampBuild() {
     const el = document.getElementById('buildTag');
     if (el) el.textContent = 'GameHub v' + APP_VERSION + ' · 构建 ' + BUILD_TAG;
@@ -2354,6 +2354,7 @@
     const mask = qrModal('scanMask', opts.title || '扫一扫',
       '<div class="scan-frame"><video class="scan-video" id="scanVideo" playsinline muted></video></div>' +
       '<button class="btn btn-primary" id="scanStartBtn" type="button" style="width:100%;margin:10px 0 6px">申请摄像头权限并开启</button>' +
+      '<button class="btn btn-ghost hidden" id="scanSettingsBtn" type="button" style="width:100%;margin:0 0 6px">打开系统设置中的相机权限</button>' +
       '<p class="hint" id="scanTip">点击上方按钮后，系统会询问摄像头权限；授权成功后自动开始扫码。也可以拍照或选择二维码图片识别。</p>' +
       '<input type="file" id="scanFile" accept="image/*" capture="environment" style="width:100%;margin:8px 0" />' +
       '<div id="scanResult"></div>' +
@@ -2361,8 +2362,46 @@
     mask.addEventListener('click', (e) => { if (e.target === mask || e.target.hasAttribute('data-qr-close')) stopScanner(); });
     const video = mask.querySelector('#scanVideo');
     const startBtn = mask.querySelector('#scanStartBtn');
+    const settingsBtn = mask.querySelector('#scanSettingsBtn');
     const tip = mask.querySelector('#scanTip');
     let cameraStarting = false;
+
+    if (settingsBtn) {
+      settingsBtn.addEventListener('click', () => {
+        try {
+          if (window.GameHubNative && window.GameHubNative.openAppSettings) {
+            window.GameHubNative.openAppSettings();
+          } else {
+            tip.textContent = '请在系统“设置 → 应用 → GameHub → 权限”中开启相机。';
+          }
+        } catch (e) {
+          tip.textContent = '请手动到系统设置中开启 GameHub 相机权限。';
+        }
+      });
+    }
+
+    function requestNativeCameraPermission() {
+      return new Promise((resolve) => {
+        const native = window.GameHubNative;
+        if (!native || !native.requestCameraPermission) return resolve(null);
+        let done = false;
+        const finish = (granted) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          try { delete window.__gamehubCameraResult; } catch (e) { window.__gamehubCameraResult = null; }
+          resolve(granted);
+        };
+        const timer = setTimeout(() => finish(null), 120000);
+        window.__gamehubCameraResult = (granted) => finish(!!granted);
+        try {
+          if (native.hasCameraPermission && native.hasCameraPermission()) return finish(true);
+          native.requestCameraPermission();
+        } catch (e) {
+          finish(null);
+        }
+      });
+    }
 
     const tick = () => {
       if (!mask.isConnected) return stopScanner();
@@ -2397,8 +2436,18 @@
         startBtn.textContent = '正在申请权限…';
       }
       tip.style.color = '#8b98b7';
+      if (settingsBtn) settingsBtn.classList.add('hidden');
       tip.textContent = '请在系统弹窗中允许使用摄像头；授权成功后会自动打开预览。';
       try {
+        const nativeGranted = await requestNativeCameraPermission();
+        if (nativeGranted === false) {
+          stopScanner();
+          tip.style.color = '#ff8fa4';
+          tip.textContent = '系统未授予相机权限。可点下方按钮进入系统设置开启，或改用图片识别。';
+          if (settingsBtn) settingsBtn.classList.remove('hidden');
+          if (startBtn) startBtn.textContent = '重试摄像头权限';
+          return;
+        }
         stopScanner();
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: 'environment' } },
@@ -2421,7 +2470,10 @@
         const name = err && err.name;
         tip.style.color = '#ff8fa4';
         if (name === 'NotAllowedError' || name === 'SecurityError') {
-          tip.textContent = '摄像头权限未授予。可再次点击按钮申请，或在系统设置中允许 GameHub 使用相机；也可以选择二维码图片识别。';
+          tip.textContent = '摄像头权限未授予。可再次点击按钮申请，或打开系统设置允许 GameHub 使用相机；也可以选择二维码图片识别。';
+          if (settingsBtn && window.GameHubNative && window.GameHubNative.openAppSettings) {
+            settingsBtn.classList.remove('hidden');
+          }
         } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
           tip.textContent = '没有找到可用摄像头，可拍照或选择二维码图片识别。';
         } else {
