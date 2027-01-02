@@ -1191,6 +1191,12 @@ function syncHash(value) {
 }
 
 const RAILWAY_DEFAULT_SYNC_HUB = 'https://web-production-db9eb1c8.up.railway.app';
+const LEGACY_DEFAULT_HUB_RE = /^https?:\/\/gamehub-[^./]+\.maozi\.(?:io|yun|com|cn)\/?$/i;
+
+function isLegacyDefaultHub(url) {
+  const value = String(url || '').trim();
+  return !value || LEGACY_DEFAULT_HUB_RE.test(value);
+}
 // Railway 持久卷挂载在 /data；Hub 模式只对外提供同步 API，不把自己当成另一个客户端回环推送。
 const HUB_SERVER_MODE = process.env.GAMEHUB_HUB_MODE === '1' ||
   process.env.GAMEHUB_ROLE === 'hub' ||
@@ -1233,7 +1239,7 @@ function syncConfig() {
   if (!cfg.nodeId) cfg.nodeId = defaults.nodeId;
   if (!cfg.deviceName) cfg.deviceName = defaults.deviceName;
   if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
-  else if (!cfg.hubUrl) cfg.hubUrl = DEFAULT_SYNC_HUB;
+  else if (isLegacyDefaultHub(cfg.hubUrl)) cfg.hubUrl = RAILWAY_DEFAULT_SYNC_HUB;
   // 旧版硬编码共享 Token 对 Railway Hub 无效，不能从 sync.json 继承；
   // 客户端只接受配对后签发的设备 Token，服务端可由环境变量提供主 Token。
   cfg.token = cfg.deviceToken || process.env.GAMEHUB_SYNC_TOKEN || '';
@@ -1250,6 +1256,7 @@ function syncConfig() {
 function saveSyncConfig(next) {
   const cfg = Object.assign(syncConfig(), next || {});
   if (process.env.GAMEHUB_SYNC_URL) cfg.hubUrl = process.env.GAMEHUB_SYNC_URL;
+  else if (isLegacyDefaultHub(cfg.hubUrl)) cfg.hubUrl = RAILWAY_DEFAULT_SYNC_HUB;
   cfg.token = cfg.deviceToken || process.env.GAMEHUB_SYNC_TOKEN || '';
   if (HUB_SERVER_MODE) cfg.enabled = false;
   fs.mkdirSync(DATA_DIR, { recursive: true });
