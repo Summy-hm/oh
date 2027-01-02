@@ -4181,7 +4181,7 @@
           : p.remoteError
             ? ' · <span style="color:#ff9b9b">公网发布失败：' + esc(p.remoteError) + '</span>'
             : ' · <span style="color:#f0c674">仅本机链接：尚未发布到 GitHub</span>';
-      const retryHtml = !p.remoteUrl && ghCfg.canConfigure
+      const retryHtml = !p.remoteUrl && (ghCfg.configured || ghCfg.canConfigure)
         ? '<button class="mini" data-pg-publish="' + esc(p.id) + '" type="button">' +
           (ghCfg.configured ? '重试公网发布' : '配置 Token 后发布') + '</button>'
         : '';
@@ -4397,7 +4397,7 @@
             tokenInput.focus();
             tokenInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }
-          toast('请先填写并保存 GitHub Token', 'err');
+          toast(ghCfg.canConfigure ? '请先填写并保存 GitHub Token' : '管理员尚未配置全局 GitHub Token', 'err');
           return;
         }
         const oldText = b.textContent;

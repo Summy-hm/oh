@@ -1165,6 +1165,7 @@ function readBody(req, limit = 1024 * 512) {
 const SYNC_CONFIG_FILE = path.join(DATA_DIR, 'sync.json');
 const SYNC_DEVICE_FILE = path.join(DATA_DIR, 'sync-devices.json');
 const SYNC_PAIR_FILE = path.join(DATA_DIR, 'sync-pair-tickets.json');
+const SYNC_ACCESS_FILE = path.join(DATA_DIR, 'sync-access.json');
 const SYNC_COLLECTIONS = ['users', 'games', 'pages', 'orgs', 'pulls', 'reports', 'regCodes'];
 const SYNC_FILE_DIRS = ['uploads', 'files', 'blob', 'pages'];
 const SYNC_INTERVAL_MS = 30000;
@@ -1502,6 +1503,49 @@ function savePairTickets() {
   writeSyncJson(SYNC_PAIR_FILE, pairTicketStore());
 }
 
+let syncAccessCache = null;
+
+function syncAccessStore() {
+  if (!syncAccessCache) {
+    const data = readSyncJson(SYNC_ACCESS_FILE, { sharedTokens: [] });
+    syncAccessCache = {
+      sharedTokens: Array.isArray(data.sharedTokens) ? data.sharedTokens : []
+    };
+  }
+  return syncAccessCache;
+}
+
+function saveSyncAccess() {
+  writeSyncJson(SYNC_ACCESS_FILE, syncAccessStore());
+}
+
+function rememberSharedSyncToken(raw, source) {
+  const token = String(raw || '').trim();
+  if (!token) return null;
+  const hash = syncHash(token);
+  const store = syncAccessStore();
+  let item = store.sharedTokens.find((t) => t.hash === hash);
+  if (!item) {
+    item = {
+      id: 'tok_' + crypto.randomBytes(8).toString('hex'),
+      hash,
+      prefix: token.slice(0, 12),
+      source: source || 'admin',
+      createdAt: Date.now()
+    };
+    store.sharedTokens.push(item);
+    saveSyncAccess();
+  }
+  return item;
+}
+
+function validSharedSyncHashes() {
+  if (process.env.GAMEHUB_SYNC_TOKEN) {
+    try { rememberSharedSyncToken(process.env.GAMEHUB_SYNC_TOKEN, 'environment'); } catch (e) {}
+  }
+  return new Set(syncAccessStore().sharedTokens.filter((t) => !t.revoked).map((t) => t.hash));
+}
+
 function newDeviceToken() {
   return 'ghd_' + crypto.randomBytes(32).toString('hex');
 }
@@ -1683,13 +1727,15 @@ function syncPrincipal(req) {
   const header = String(req.headers.authorization || '');
   const presented = header.replace(/^Bearer\s+/i, '').trim();
   if (!presented) return null;
+  const device = findSyncDeviceByToken(presented);
+  if (device) return { type: 'device', device };
   if (cfg.token) {
     const a = Buffer.from(presented);
     const b = Buffer.from(cfg.token);
     if (a.length === b.length && crypto.timingSafeEqual(a, b)) return { type: 'shared' };
   }
-  const device = findSyncDeviceByToken(presented);
-  if (device) return { type: 'device', device };
+  // 管理员轮换 Token 后，旧 Token 的哈希仍保留在 DATA_DIR，旧链接/旧端不会立刻失效。
+  if (validSharedSyncHashes().has(syncHash(presented))) return { type: 'shared' };
   return null;
 }
 
@@ -3367,6 +3413,34 @@ async function handleApi(req, res, pathname) {
     }
     if (principal.device) touchSyncDevice(principal.device);
     return sendJSON(res, 200, { ok: true, devices: syncDeviceStore().devices.map(publicSyncDevice) });
+  }
+
+  if (pathname === '/api/sync/v1/shared-tokens' && method === 'GET') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '没有权限查看共享 Token' });
+    }
+    return sendJSON(res, 200, {
+      ok: true,
+      tokens: syncAccessStore().sharedTokens.map((t) => ({
+        id: t.id, prefix: t.prefix, source: t.source, createdAt: t.createdAt, revoked: !!t.revoked
+      }))
+    });
+  }
+
+  if (pathname === '/api/sync/v1/shared-tokens' && method === 'POST') {
+    const principal = syncPrincipal(req);
+    if (!principal || (principal.type === 'device' && principal.device.role !== 'owner')) {
+      return sendJSON(res, 403, { ok: false, message: '只有管理员或所有者设备可以保存共享 Token' });
+    }
+    const body = await readBody(req, 64 * 1024);
+    const token = String(body.token || '').trim();
+    if (token.length < 12) return sendJSON(res, 400, { ok: false, message: 'Token 长度至少 12 位' });
+    const item = rememberSharedSyncToken(token, body.source || 'admin');
+    return sendJSON(res, 200, {
+      ok: true,
+      token: { id: item.id, prefix: item.prefix, source: item.source, createdAt: item.createdAt }
+    });
   }
 
   const hubDeviceRevokeMatch = pathname.match(/^\/api\/sync\/v1\/devices\/([^/]+)\/revoke$/);
@@ -7366,8 +7440,18 @@ function enqueueGithubPages(task) {
 }
 
 async function publishPageToGithub(pageId) {
-  const cfg = githubPagesConfig();
-  if (!cfg.token) return { skipped: true, reason: 'no-token' };
+  const globalCfg = githubPagesConfig();
+  if (!globalCfg.token) return { skipped: true, reason: 'no-token' };
+  const existingPage = (db.pages || []).find((p) => String(p.id) === String(pageId));
+  const pinnedRemote = existingPage && existingPage.remote &&
+    (existingPage.remote.owner || existingPage.remote.repo) ? existingPage.remote : null;
+  // 已发布页面固定沿用首次成功发布的 owner/repo/branch；管理员更换 Token 或默认仓库后，
+  // 旧页面的公网地址和 GitHub Pages 站点不被改写，新页面才使用新配置。
+  const cfg = pinnedRemote ? Object.assign({}, globalCfg, {
+    owner: pinnedRemote.owner || globalCfg.owner,
+    repo: pinnedRemote.repo || globalCfg.repo,
+    branch: pinnedRemote.branch || globalCfg.branch
+  }) : globalCfg;
   const root = pageDir(pageId);
   if (!fs.existsSync(path.join(root, 'index.html'))) throw new Error('缺少 index.html，不能发布静态 Pages');
 

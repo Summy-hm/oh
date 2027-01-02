@@ -1,7 +1,7 @@
 {
-  "version": "3.5.3",
+  "version": "3.5.4",
   "package": "gamehub-package.json",
-  "sha256": "bd98652021d73432796742833cc7dac33115b19ad719413fa0b3757a883f5541",
-  "notes": "v3.5.3：自动把旧帽子云默认同步地址迁移到 Railway，修复一键配对 HTTP 404。",
-  "publishedAt": "2027-01-02T06:17:09Z"
+  "sha256": "46b50aa3f7f4142a49e234b243f79602aa67e0ffdc763dd59ba24f21ffb5b47c",
+  "notes": "v3.5.4：管理员 Pages Token 全局共用且保留旧页面固定链接；同步共享 Token 持久化，轮换后旧 Token 仍有效。",
+  "publishedAt": "2027-01-02T06:22:37Z"
 }
